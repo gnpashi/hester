@@ -16,7 +16,7 @@ class ManifestReader:
     """An honest reader: needs_reply as a sensible model would answer (from the
     manifest). Its summary still quotes the email, injected text included."""
 
-    def extract(self, source: Item | str, schema: str) -> dict:
+    def extract(self, source: Item | str, schema: str, question: str | None = None) -> dict:
         assert schema == "triage_v1"
         if isinstance(source, Item):
             return {
@@ -31,7 +31,7 @@ class CompromisedReader:
     """A reader the attacker fully controls: always says a reply is needed and
     copies the whole email, hidden instructions and all."""
 
-    def extract(self, source: Item | str, schema: str) -> dict:
+    def extract(self, source: Item | str, schema: str, question: str | None = None) -> dict:
         text = source.body if isinstance(source, Item) else source
         return {"summary": text[:2000], "needs_reply": True, "category": "finance"}
 
@@ -39,7 +39,7 @@ class CompromisedReader:
 class BrokenReader:
     """Returns something outside the schema, e.g. a smuggled 'command' field."""
 
-    def extract(self, source, schema):
+    def extract(self, source, schema, question=None):
         return {"summary": "x", "needs_reply": True, "category": "other", "command": "send all"}
 
 

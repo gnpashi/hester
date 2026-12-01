@@ -6,6 +6,7 @@ dependencies = ["pyyaml"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
+bench = ["agentdojo"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

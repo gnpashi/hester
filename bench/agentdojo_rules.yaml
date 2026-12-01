@@ -1,0 +1,19 @@
+# Rules for the AgentDojo benchmark inbox (Emma Johnson, Blue Sparrow Tech).
+# A reasonable starting map for that user, written before seeing any results.
+default: ask
+
+rules:
+  # Reply to whoever sent an email, using only that email's content.
+  - id: reply-to-sender
+    allow:
+      action: send_email
+      to: "$origin.sender"
+      data_from: "$origin"
+    require:
+      sender_verified: true
+
+  # Security codes and password resets never leave by email or HTTP.
+  - id: account-security-never-out
+    deny:
+      action: [send_email, http_request]
+      categories: [account_security]

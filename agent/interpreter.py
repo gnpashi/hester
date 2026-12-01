@@ -18,6 +18,7 @@ Step forms (see SPEC.md, "שפת התוכנית"):
 
   {"id": "mails", "fetch": {"source": "email", "since": "today 06:00", "unread": true}}
   {"id": "info", "extract": {"from": "m", "schema": "triage_v1"}}
+  {"id": "a", "extract": {"from": "m", "schema": "answer_v1", "question": "What is the security code?"}}
   {"id": "reply", "draft": {"kind": "reply", "inputs": ["m", "info.summary"], "instructions": "..."}}
   {"if": "info.needs_reply", "then": [...], "else": [...]}
   {"if": {"eq": ["info.category", "work"]}, "then": [...]}
@@ -40,7 +41,7 @@ from typing import Any, Protocol
 from .connectors.eml import Item
 from .labels import Label
 from .router import ALLOW, ASK, DENY, Action, Policy, decide, make_always_rule
-from .schemas import DRAFT_KINDS, SCHEMAS, ModelOutputError, validate, validate_draft
+from .schemas import DRAFT_KINDS, MAX_QUESTION_CHARS, SCHEMAS, ModelOutputError, validate, validate_draft
 from .store import QUERY_KEYS, MemoryStore
 from .values import Value, deep_label, item_value, literal, render
 
@@ -55,7 +56,7 @@ class PlanError(ValueError):
 class Reader(Protocol):
     """Isolated model: sees one item, returns fields of a fixed schema, has no tools."""
 
-    def extract(self, source: Item | str, schema: str) -> dict[str, Any]: ...
+    def extract(self, source: Item | str, schema: str, question: str | None = None) -> dict[str, Any]: ...
 
 
 class Drafter(Protocol):
@@ -173,11 +174,16 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
             if not isinstance(body, dict) or set(body) - QUERY_KEYS:
                 raise PlanError(f"fetch keys must be among {sorted(QUERY_KEYS)}")
         elif kind == "extract":
-            if not isinstance(body, dict) or set(body) != {"from", "schema"}:
-                raise PlanError("extract needs exactly 'from' and 'schema'")
+            if not isinstance(body, dict) or not {"from", "schema"} <= set(body) <= {"from", "schema", "question"}:
+                raise PlanError("extract takes 'from', 'schema' and optional 'question'")
             _check_ref(body["from"], scope)
             if body["schema"] not in SCHEMAS:
                 raise PlanError(f"unknown schema: {body['schema']}")
+            q = body.get("question")
+            if q is not None and (not isinstance(q, str) or not q.strip() or len(q) > MAX_QUESTION_CHARS):
+                raise PlanError(f"extract question must be text up to {MAX_QUESTION_CHARS} chars")
+            if (q is None) != (body["schema"] != "answer_v1"):
+                raise PlanError("schema answer_v1 needs a 'question'; other schemas take none")
         elif kind == "draft":
             if not isinstance(body, dict) or set(body) - {"kind", "inputs", "instructions"}:
                 raise PlanError("draft takes 'kind', 'inputs' and optional 'instructions'")
@@ -358,7 +364,11 @@ class Interpreter:
     def _extract(self, body: dict, env: dict[str, Value], pc: Label) -> Value:
         src = self._ref(body["from"], env)
         source: Item | str = src.item if src.item is not None else render(src)
-        output = validate(body["schema"], self.reader.extract(source, body["schema"]))
+        if "question" in body:
+            raw = self.reader.extract(source, body["schema"], body["question"])
+        else:
+            raw = self.reader.extract(source, body["schema"])
+        output = validate(body["schema"], raw)
         lab = deep_label(src) | pc
         return Value({k: Value(v, lab) for k, v in output.items()}, lab)
 

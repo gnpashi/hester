@@ -22,7 +22,15 @@ SCHEMAS: dict[str, dict[str, tuple]] = {
         "needs_reply": ("bool",),
         "category": ("enum", ("work", "personal", "finance", "shopping", "newsletter", "other")),
     },
+    # Answer the owner's question about one email. The question is plan text
+    # (from the owner's request), the answer is labeled like the email.
+    "answer_v1": {
+        "relevant": ("bool",),
+        "answer": ("text", 2000),
+    },
 }
+
+MAX_QUESTION_CHARS = 500
 
 DRAFT_KINDS = frozenset({"reply", "summary", "note"})
 MAX_DRAFT_CHARS = 5000

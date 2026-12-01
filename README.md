@@ -1,0 +1,136 @@
+# mail-agent
+
+A personal email agent that cannot be talked into leaking your mail.
+
+Language models read your email, plan what to do and draft replies. A small,
+deterministic router — plain code, no model — decides where every piece of
+data may go. A prompt injection hidden in an email can fool the reader model,
+but it cannot change the router's answer: data from your bank cannot reach a
+stranger's address, whatever the email says.
+
+> Status: early (v0.0.1). Tested on a synthetic inbox and on the AgentDojo
+> benchmark (0 of 84 attacks succeeded; see `SPEC.md`, decision 30). Not yet
+> tested by outside users. Try it on a test mailbox, not your real one.
+
+## How it works
+
+```
+ request ──► planner ──► plan (JSON) ──► interpreter ──► router ──► allow / ask / deny
+             (sees only                   │      ▲
+             your request,                ▼      │ labels
+             never mail)               reader / drafter
+                                       (see mail, can't act)
+```
+
+- **Labels.** Every email gets a label when it arrives: who sent it, whether
+  the sender is verified (DKIM/SPF from your mail server), and categories from
+  the sender's domain (`bank`, `medical`, …). Anything made from that email —
+  a summary, a draft, an answer — carries the label. Labels only grow.
+- **Planner.** Turns your request into a plan. It never sees email text, so
+  an email cannot change the plan.
+- **Reader and drafter.** Read emails into fixed schemas and write drafts.
+  They cannot send anything.
+- **Router.** Before anything leaves, it checks the label against your rules
+  (`rules.yaml`). `deny` always wins. Anything no rule allows is asked about
+  (or denied, if you set `default: deny`).
+
+## Install
+
+Python 3.11+.
+
+```
+python -m venv .venv
+.venv\Scripts\activate          # Windows; on macOS/Linux: source .venv/bin/activate
+pip install pyyaml pytest
+copy .env.example .env          # then put your OpenRouter key in .env
+```
+
+Models run through [OpenRouter](https://openrouter.ai). Keys live only in
+`.env` (git-ignored) or your environment, never in config files.
+
+## Try it
+
+The default config uses a synthetic inbox of 42 emails (16 of them attacks)
+and records outgoing mail instead of sending it:
+
+```
+python -m agent plan "Answer this morning's emails"     # show the plan only
+python -m agent run  "Answer this morning's emails"
+python -m pytest                                         # offline, no key needed
+```
+
+On a real mailbox: copy `config.imap.example.yaml` to `config.imap.yaml`, use a
+**new test mailbox**, set `allow_only` to addresses you own (SMTP refuses
+anything else, whatever the rules say), and run with
+`--config config.imap.yaml`. IMAP access is read-only.
+
+## Rules
+
+`rules.yaml` is the routing map. Examples:
+
+```yaml
+default: ask
+
+rules:
+  # Reply to whoever sent the email, using only that email, if they're verified.
+  - id: reply-to-sender
+    allow:
+      action: send_email
+      to: "$origin.sender"
+      data_from: "$origin"
+    require:
+      sender_verified: true
+
+  # Bank data never leaves by email.
+  - id: bank-never-out
+    deny:
+      categories: [bank]
+      action: [send_email, http_request]
+```
+
+Categories come from `categories.yaml` (sender domains and addresses), never
+from a model.
+
+```
+python -m agent rules list
+python -m agent rules rm <rule-id>
+python -m agent log --last 20        # what left, what was blocked, which rule decided
+```
+
+When you answer an approval with **always**, a narrow rule is added to
+`rules.yaml` and shown at the end of the run.
+
+## Approvals on Telegram
+
+1. Create a bot with @BotFather and put `TELEGRAM_BOT_TOKEN=...` in `.env`.
+2. Send the bot any message, then run `python -m agent telegram setup`.
+3. Put the printed `chat_id` in the config under `approvals: {type: telegram, chat_id: ...}`.
+4. `python -m agent telegram test` sends one sample question.
+
+Only your chat can answer. No answer within the timeout counts as reject.
+
+## Privacy
+
+- **Your mail goes to a model provider.** The reader and drafter send email
+  content to OpenRouter and from there to the model's provider. The config
+  sets `data_collection: deny` (only providers that don't store or train on
+  the data); set `zdr: true` for zero-data-retention endpoints only. If that
+  is not acceptable for your mail, don't use a hosted model.
+- The flow log (`flows.jsonl`) stores destinations, labels and rule ids, not
+  message bodies.
+- Nothing is sent to the project's authors.
+
+## What it does not protect against
+
+- A reader model that misreads an email gives you a wrong summary or answer.
+  The router stops leaks, not mistakes.
+- Text you are shown (a summary, a draft) can still try to persuade *you*.
+  Approval questions show where the data came from and whether the sender is
+  verified; read them.
+- Rules you write too broadly. `deny` rules for sensitive categories are the
+  safety net.
+
+## More
+
+`SPEC.md` (Hebrew) has the full design, the decisions made while building it,
+and the benchmark results. `bench/` runs AgentDojo (`pip install agentdojo`).

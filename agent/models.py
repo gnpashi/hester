@@ -253,7 +253,11 @@ A plan is {"steps": [...]}. Step kinds:
   {"if": {"eq": ["<value>", <constant>]}, "then": [steps], "else": [steps]}
   {"id": "<name>", "draft": {"kind": "reply"|"summary"|"note",
                              "inputs": ["<value>", ...], "instructions": "<short text>"}}
-  {"act": {"send_email": {"to": "<value>", "body": "<value>", "subject": "<value>"}}}
+  {"act": {"send_email": {"to": "<value>", "body": "<value>", "subject": "<value>",
+                         "in_reply_to": "<email>"}}}
+      subject and in_reply_to are optional. When the email answers an email,
+      give in_reply_to (the email itself, e.g. "m") and leave out subject:
+      the subject becomes "Re: <its subject>".
   {"act": {"write_app": {"app": {"lit": "<app name>"}, "data": "<value>"}}}
   {"report": ["<value>", ...]}
       Shows something to the owner. Use it to tell the owner what happened.
@@ -265,7 +269,8 @@ written {"lit": ...}, e.g. {"lit": "Re: your question"}. Names defined inside a
 "then", "else" or "do" block exist only inside it. Every id must be new.
 
 Guidelines:
-- Reply to people with "to": "<email>.sender", never reply_to or cc.
+- Reply to people with "to": "<email>.sender", never reply_to or cc, and
+  "in_reply_to": "<email>".
 - Give a draft only the inputs it needs: the email itself and its extracted
   fields. Do not mix several emails into one draft unless the owner asked.
 - Prefer one email per for_each iteration.

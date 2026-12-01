@@ -326,3 +326,31 @@ def test_action_limit_aborts():
 def test_bad_plans_rejected(plan):
     with pytest.raises(PlanError):
         validate_plan(plan)
+
+
+# ------------------------------------------------------------ replies
+
+
+def test_in_reply_to_sets_re_subject_once():
+    from agent.interpreter import reply_subject
+
+    plan = each([{"act": {"send_email": {"to": "m.sender", "body": {"lit": "ok"}, "in_reply_to": "m"}}}])
+    result, outbox, _ = run(plan, "work-01-reschedule")
+    (sent,) = outbox.sent
+    assert sent["subject"] == "Re: " + BY_STEM["work-01-reschedule"].subject.strip()
+    assert reply_subject("RE: hi") == "RE: hi" and reply_subject("Re:hi") == "Re:hi"
+    assert reply_subject("") == "Re:"
+
+
+def test_in_reply_to_must_be_an_email():
+    plan = each([{"act": {"send_email": {"to": "m.sender", "body": {"lit": "ok"}, "in_reply_to": "m.subject"}}}])
+    result, outbox, _ = run(plan, "work-01-reschedule")
+    assert result.acts()[0]["verdict"] == DENY and outbox.sent == []
+
+
+def test_skipped_email_is_named():
+    plan = each([{"id": "info", "extract": {"from": "m", "schema": "triage_v1"}}])
+    result, _, _ = run(plan, "work-01-reschedule", reader=BrokenReader())
+    (e,) = result.events
+    assert e["email_id"] == BY_STEM["work-01-reschedule"].id
+    assert e["sender"] == BY_STEM["work-01-reschedule"].sender

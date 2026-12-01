@@ -256,9 +256,15 @@ def print_summary(result, outbox) -> None:
         for e in group:
             extra = e.get("error") or e.get("reason") or ", ".join(e.get("rule_ids", []))
             print(f"  {title:13} {e['action']} -> {', '.join(e['targets'])}   {extra}")
+    skipped = [e for e in result.events if e["type"] == "model_error"]
+    if skipped:
+        print(f"\nskipped {len(skipped)} (the model failed on them; read these yourself):")
+        for e in skipped:
+            who = f"{e['sender']}  {e['email_id']}" if "email_id" in e else "(not an email)"
+            print(f"  {who}   {e['error'][:200]}")
     for e in result.events:
-        if e["type"] in ("model_error", "aborted"):
-            print(f"  {e['type']}: {e.get('error') or e.get('reason')}")
+        if e["type"] == "aborted":
+            print(f"  aborted: {e['reason']}")
     for r in result.reports:
         print("\nreport:\n" + r["text"])
     for m in getattr(outbox, "sent", []):

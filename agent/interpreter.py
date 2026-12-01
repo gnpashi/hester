@@ -23,7 +23,7 @@ Step forms (see SPEC.md, "שפת התוכנית"):
   {"if": "info.needs_reply", "then": [...], "else": [...]}
   {"if": {"eq": ["info.category", "work"]}, "then": [...]}
   {"for_each": "mails", "as": "m", "do": [...]}
-  {"act": {"send_email": {"to": "m.sender", "body": "reply", "subject": {"lit": "Re"}}}}
+  {"act": {"send_email": {"to": "m.sender", "body": "reply", "in_reply_to": "m"}}}
   {"act": {"write_app": {"app": {"lit": "budget"}, "data": "info"}}}
   {"report": ["info.summary"]}
 
@@ -124,12 +124,18 @@ class RunResult:
         return [e for e in self.events if e["type"] == "act" and (verdict is None or e["verdict"] == verdict)]
 
 
+def reply_subject(subject: str) -> str:
+    """'Re: ' in front, once."""
+    subject = subject.strip()
+    return subject if re.match(r"(?i)re\s*:", subject) else f"Re: {subject}".rstrip()
+
+
 # ------------------------------------------------------------------ validation
 
 _NAME = r"[a-z_][a-z0-9_]*"
 _REF = re.compile(rf"^{_NAME}(\.{_NAME})*$")
 _STEP_KINDS = ("fetch", "extract", "draft", "if", "for_each", "act", "report")
-_ACT_FIELDS = {"send_email": {"to", "body", "subject"}, "write_app": {"app", "data"}}
+_ACT_FIELDS = {"send_email": {"to", "body", "subject", "in_reply_to"}, "write_app": {"app", "data"}}
 _ACT_REQUIRED = {"send_email": {"to", "body"}, "write_app": {"app", "data"}}
 
 
@@ -344,10 +350,11 @@ class Interpreter:
             try:
                 self._block(step["do"], child, pc | seq.label | elem.label)
             except ModelOutputError as e:
-                self._events.append({
-                    "type": "model_error", "error": str(e),
-                    "label": (pc | elem.label).to_dict(),
-                })
+                skipped = {"type": "model_error", "error": str(e), "label": (pc | elem.label).to_dict()}
+                if elem.item is not None:  # which email was skipped, so the owner can read it themselves
+                    skipped["email_id"] = elem.item.id
+                    skipped["sender"] = elem.item.sender
+                self._events.append(skipped)
 
     # -------------------------------------------------------------- steps
 
@@ -404,6 +411,11 @@ class Interpreter:
             if action == "send_email":
                 targets = tuple(self._strings(operands["to"]))
                 subject = render(operands["subject"]) if "subject" in operands else ""
+                if "in_reply_to" in operands:
+                    original = operands["in_reply_to"].item
+                    if original is None:
+                        raise ValueError("in_reply_to must be an email")
+                    subject = reply_subject(subject or original.subject)
                 body_text = render(operands["body"])
                 preview = f"To: {', '.join(targets)}\nSubject: {subject}\n\n{body_text}"
             else:

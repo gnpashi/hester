@@ -1,5 +1,5 @@
-# Hester on a server: one container per person, each with its own /data folder
-# (config, rules, .env, memory, log). See docker-compose.yml and README.
+# Hester on a server: the admin page runs every agent's bot from /data
+# (admin password hash + one folder per agent). See docker-compose.yml and README.
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -20,4 +20,5 @@ COPY categories.yaml /app/categories.yaml
 USER hester
 VOLUME /data
 ENTRYPOINT ["python", "-m", "agent"]
-CMD ["bot", "--config", "/data/config.yaml"]
+CMD ["admin", "serve", "--home", "/data", "--host", "0.0.0.0", "--port", "8080"]
+EXPOSE 8080

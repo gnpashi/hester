@@ -45,6 +45,7 @@ DESTINATION_FIELD = {
     "write_app": "app",
     "http_request": "host",
     "label": "tag",  # optional in rules: no `tag` = any tag
+    "run_command": None,  # a command on the owner's server: always asked, see interpreter
     "archive": None,  # the destination is the email itself
     "mark_read": None,
     "trash": None,

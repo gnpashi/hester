@@ -158,6 +158,15 @@ def make_mailbox(cfg: dict):
     raise SystemExit("config: mailbox_actions.type must be 'record' or 'imap'")
 
 
+def make_host(cfg: dict):
+    """Server commands, only if the owner turned them on (`host_commands`)."""
+    hc = cfg.get("host_commands")
+    if not hc:
+        return None
+    from .connectors.host import HostCommands
+    return HostCommands(**hc)
+
+
 def open_state(cfg: dict) -> State:
     return State(cfg["_base"] / cfg.get("state", "state.sqlite"))
 
@@ -201,7 +210,8 @@ def _run_once(cfg: dict, request: str, plan: dict, *, approver, reader, drafter,
             client = OpenRouterClient(model_cfg)
             reader, drafter = reader or Reader(client), drafter or Drafter(client)
         result = Interpreter(policy=policy, store=store, reader=reader, drafter=drafter, outbox=outbox,
-                             approver=approver, now=now, memory=state, mailbox=make_mailbox(cfg)).run(plan)
+                             approver=approver, now=now, memory=state, mailbox=make_mailbox(cfg),
+                             host=make_host(cfg)).run(plan)
         if hasattr(approver, "finish"):
             approver.finish()
         state.finish_items(result.fetched, result.failed, now)
@@ -241,8 +251,33 @@ def main(argv: list[str] | None = None) -> int:
     init = sub.add_parser("init", help="create a ready folder for one person (config, rules, .env)")
     init.add_argument("folder")
     init.add_argument("--email", required=True, help="the Gmail address Hester will work on")
+    wiz = sub.add_parser("setup", help="set up your own Hester step by step (Gmail, OpenRouter, Telegram)")
+    wiz.add_argument("--home", default=".", help="the folder for config, rules, keys and memory")
+    wiz.add_argument("--reconfigure", action="store_true", help="ask everything again, even what's already set")
+    wiz.add_argument("--host-commands", choices=["on", "off"],
+                     help="only turn server commands on or off (needs hostd.py running on the server)")
+    adm = sub.add_parser("admin", help="the admin web page: create and run agents on a server")
+    adm.add_argument("action", choices=["serve", "join", "password"],
+                     help="serve: the admin page; join: only the public invite pages; password: set the admin password")
+    adm.add_argument("--home", default="hester-home", help="folder for the admin password and the agents")
+    adm.add_argument("--host", default="127.0.0.1", help="listen address (keep 127.0.0.1 unless behind HTTPS)")
+    adm.add_argument("--port", type=int, default=8080)
+    adm.add_argument("--https", action="store_true", help="served behind an HTTPS proxy: Secure cookies")
+    adm.add_argument("--public-url", default="", help="the HTTPS address invited people open, e.g. https://hester.example.com")
+    adm.add_argument("--join-host", default="127.0.0.1")
+    adm.add_argument("--join-port", type=int, default=8081,
+                     help="port of the invite pages (put HTTPS in front); 0 = run them separately with `admin join`")
+    adm.add_argument("--runner", choices=["process", "docker"], default="process",
+                     help="how bots run: a local process each, or a container each (DOCKER_HOST, HESTER_IMAGE, HESTER_VOLUME)")
+    adm.add_argument("--admin-name", default="", help="your name, shown to invited people")
+    adm.add_argument("--stdin", action="store_true", help="password: read it from standard input (for scripts)")
     args = parser.parse_args(argv)
 
+    if args.cmd == "setup":
+        from .wizard import wizard_command
+        return wizard_command(args.home, args.reconfigure, args.host_commands)
+    if args.cmd == "admin":
+        return admin_command(args)
     if args.cmd == "init":
         return init_command(args.folder, args.email)
 
@@ -444,6 +479,39 @@ def telegram_command(cfg: dict, action: str) -> int:
     return 0
 
 
+def admin_command(args) -> int:
+    from getpass import getpass
+
+    from .admin.web import serve, set_password
+
+    home = Path(args.home)
+    home.mkdir(parents=True, exist_ok=True)
+    if args.action == "password":
+        if args.stdin:
+            first = sys.stdin.readline().rstrip("\r\n")
+            second = first
+        else:
+            first = getpass("new admin password (12+ characters): ")
+            second = getpass("again: ")
+        if second != first:
+            print("error: the two passwords differ", file=sys.stderr)
+            return 2
+        try:
+            set_password(home, first)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        print(f"saved in {home / 'admin.json'}")
+        return 0
+    if args.action == "join":
+        from .admin.web import serve_join
+        serve_join(home, args.join_host, args.join_port, admin_name=args.admin_name)
+        return 0
+    serve(home, args.host, args.port, https=args.https, public_url=args.public_url,
+          join_host=args.join_host, join_port=args.join_port, admin_name=args.admin_name, runner=args.runner)
+    return 0
+
+
 def init_command(folder: str, email: str) -> int:
     from .setup import init_folder
 
@@ -514,7 +582,8 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
     acts = result.acts()
     drafts = getattr(outbox, "kind", "") == "draft"
     sent_word = "drafted" if drafts else "sent"
-    sent = [e for e in acts if e.get("sent") and e["action"] not in MAILBOX_ACTIONS]
+    commands = [e for e in acts if e.get("sent") and e["action"] == "run_command"]
+    sent = [e for e in acts if e.get("sent") and e["action"] not in MAILBOX_ACTIONS and e["action"] != "run_command"]
     tidied = [e for e in acts if e.get("sent") and e["action"] in MAILBOX_ACTIONS]
     blocked = [e for e in acts if e["verdict"] == "deny"]
     waiting = [e for e in acts if e.get("approval") == REJECT]
@@ -523,7 +592,8 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
     skipped = [e for e in result.events if e["type"] == "model_error"]
     lines = [f"{sent_word} {len(sent)} · blocked {len(blocked)} · not approved {len(waiting)} · "
              f"failed {len(failed)} · done before {len(repeats)} · skipped {len(skipped)}"
-             + (f" · mailbox changes {len(tidied)}" if tidied else "")]
+             + (f" · mailbox changes {len(tidied)}" if tidied else "")
+             + (f" · commands {len(commands)}" if commands else "")]
     if not full:
         return lines
     for title, group in ((sent_word, sent), ("blocked", blocked), ("not approved", waiting), ("failed", failed)):
@@ -533,6 +603,9 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
     for e in tidied:
         lines.append(f"  {_DONE_WORD[e['action']]:13} {', '.join(e['label'].get('senders', [])) or '-'}"
                      f"   {', '.join(e['targets'])}")
+    for e in commands:
+        lines.append(f"\n$ {e.get('command', '')}\n{e.get('output', '').rstrip()}"
+                     + (f"\n(exit {e['exit']})" if e.get("exit") else ""))
     if drafts and sent:
         lines.append("  the drafts are in your mailbox: read them and press Send yourself")
     if skipped:

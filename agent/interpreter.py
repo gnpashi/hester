@@ -171,9 +171,19 @@ _NAME = r"[a-z_][a-z0-9_]*"
 _REF = re.compile(rf"^{_NAME}(\.{_NAME})*$")
 _STEP_KINDS = ("fetch", "extract", "draft", "if", "for_each", "act", "report")
 _ACT_FIELDS = {"send_email": {"to", "body", "subject", "in_reply_to"}, "write_app": {"app", "data"},
-               "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"}}
+               "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"},
+               "run_command": {"command"}}
 _ACT_REQUIRED = {"send_email": {"to", "body"}, "write_app": {"app", "data"},
-                 "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"}}
+                 "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"},
+                 "run_command": {"command"}}
+MAX_COMMAND_CHARS = 2000
+# A server command is the most powerful action there is, so three locks:
+#   1. the plan must write it as a constant ({"lit": ...}): no reference, so no
+#      email data can be put into it, not even by a planner that was fooled;
+#   2. if anything around it came from an email (inside a loop over emails,
+#      or an "if" on what an email said), it is refused;
+#   3. it is always asked, whatever the rules say, and "approve always" counts
+#      as once: no rule ever lets a command run by itself.
 _MAILBOX_VERB = {"archive": "Archive", "mark_read": "Mark as read", "trash": "Move to trash", "label": "Label"}
 
 
@@ -265,6 +275,11 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
                 raise PlanError(f"unknown action: {action}")
             if not isinstance(args, dict) or set(args) - _ACT_FIELDS[action] or _ACT_REQUIRED[action] - set(args):
                 raise PlanError(f"{action} takes {sorted(_ACT_FIELDS[action])}, requires {sorted(_ACT_REQUIRED[action])}")
+            if action == "run_command":
+                cmd = args["command"]
+                if not (isinstance(cmd, dict) and set(cmd) == {"lit"} and isinstance(cmd["lit"], str)
+                        and cmd["lit"].strip() and len(cmd["lit"]) <= MAX_COMMAND_CHARS):
+                    raise PlanError('run_command takes a fixed command: {"command": {"lit": "df -h"}}')
             for operand in args.values():
                 _check_operand(operand, scope)
         elif kind == "report":
@@ -329,7 +344,9 @@ class Interpreter:
         limits: Limits | None = None,
         memory=None,  # agent.state.State: what earlier runs sent or had rejected
         mailbox: Mailbox | None = None,
+        host=None,  # agent.connectors.host.HostCommands: runs approved commands on the server
     ) -> None:
+        self.host = host
         self.memory = memory
         self.mailbox = mailbox if mailbox is not None else RecordingMailbox()
         self.policy = policy
@@ -483,6 +500,12 @@ class Interpreter:
                 targets = (tag,) if action == "label" else (item.id,)
                 preview = (f"{_MAILBOX_VERB[action]}{' as ' + repr(tag) if tag else ''}:\n"
                            f"From: {item.display_name} <{item.sender}>\nSubject: {item.subject}")
+            elif action == "run_command":
+                if label.sources:
+                    raise ValueError("a server command can only come from your own request, never from an email")
+                command = render(operands["command"])
+                targets = ("server",)
+                preview = f"Run on the server:\n\n{command}"
             else:
                 targets = (render(operands["app"]),)
                 body_text = render(operands["data"])
@@ -494,7 +517,7 @@ class Interpreter:
             return
 
         denied = [d for d in per_target if d.verdict == DENY]
-        asking = [d for d in per_target if d.verdict == ASK]
+        asking = [d for d in per_target if d.verdict == ASK or action == "run_command"]
         rule_ids = sorted({r for d in per_target for r in d.rule_ids})
 
         if denied:
@@ -502,7 +525,8 @@ class Interpreter:
                                  "reason": denied[0].reason})
             return
 
-        key = action_key(action, targets, label.sources) if self.memory is not None else None
+        # Commands are not remembered: "df -h" today is not a repeat of yesterday's.
+        key = action_key(action, targets, label.sources) if self.memory is not None and action != "run_command" else None
         previous = self.memory.done(key) if key else None
         if previous:
             # Already sent in an earlier run, or the owner already said no: don't do or ask it again.
@@ -513,9 +537,12 @@ class Interpreter:
         if asking:
             request = ApprovalRequest(
                 action, tuple(d.target for d in asking), label,
-                "; ".join(d.reason for d in asking), preview,
+                "server commands always need your approval" if action == "run_command"
+                else "; ".join(d.reason for d in asking), preview,
             )
             approval = self.approver.ask(request)
+            if approval == ALWAYS and action == "run_command":
+                approval = ONCE
             if approval == ALWAYS:
                 for d in asking:
                     rule = make_always_rule(self.policy, action, d.target, label, self.now.date().isoformat())
@@ -536,6 +563,13 @@ class Interpreter:
                 self.mailbox.label(item.id, tag)
             elif action in MAILBOX_ACTIONS:
                 getattr(self.mailbox, action)(item.id)
+            elif action == "run_command":
+                if self.host is None:
+                    raise RuntimeError("server commands are not set up on this Hester")
+                # The output goes only into the summary for the owner: it is
+                # not a value the plan can pass on to another action.
+                event["command"] = command
+                event["exit"], event["output"] = self.host.run(command)
             else:
                 self.outbox.write_app(targets[0], body_text)
         except Exception as e:  # delivery failed, or the outbox's own safety net refused

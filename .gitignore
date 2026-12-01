@@ -7,3 +7,6 @@ config.imap.yaml
 flows.jsonl
 state.sqlite
 users/
+hester-home/
+.claude/launch.json
+.mode

@@ -147,25 +147,103 @@ run suggest (and only suggest):
 - merging rules that differ only in their recipients (the merged rule allows
   exactly the same, never a wildcard).
 
-## On a server (Docker), for several people
+## Your own Hester on a server (one command)
 
-One container per person, each with its own folder (config, rules, secrets,
-memory). See the comments at the top of `docker-compose.yml`. In short:
+On a fresh Linux VPS (Ubuntu/Debian):
 
 ```
-docker compose build
-mkdir -p users/dana && sudo chown 10001 users/dana
-docker run --rm -v "$PWD/users/dana:/data" hester:latest init /data --email dana@gmail.com
-# fill users/dana/.env, add a hester-dana service, Dana messages her bot, then:
-docker compose run --rm hester-dana telegram setup --config /data/config.yaml
-docker compose up -d hester-dana
+curl -fsSL https://raw.githubusercontent.com/gnpashi/hester/main/install.sh | bash
 ```
 
-- Each person needs their **own Telegram bot**: one bot serves one running Hester.
-- Their mail passes through your server and on to OpenRouter. Tell them.
-- No ports to open: the bot long-polls Telegram.
+Choose **1. Just me**. A wizard in the terminal walks you through it, and
+checks each answer before saving it:
 
-Without Docker, the same folder works directly:
+1. your Gmail address and an **app password** (with the links; a real login
+   to Gmail checks it);
+2. an **OpenRouter key** (checked with OpenRouter) and the model;
+3. a **Telegram bot** from @BotFather (checked with Telegram);
+4. a link that opens your bot with a one-time code: press Start, and Hester
+   greets you. Only whoever opens that link becomes the owner.
+
+Hester then runs in one locked-down container (no ports, no capabilities,
+read-only system, 256 MB). Everyday commands, in `~/hester`:
+
+```
+./hester status | logs | log | rules list | setup | update | stop | start
+```
+
+Running the install command again updates Hester and keeps your keys, rules
+and memory. Without the installer: see the top of `docker-compose.single.yml`,
+or without Docker, `python -m agent setup` then `python -m agent bot`.
+
+### Commands on your server (optional)
+
+`./hester commands on` (or "yes" during the install) lets you manage the
+server from Telegram:
+
+> You: how much disk space is left?
+> Hester: Run on the server: `df -h` → [Approve once] [Reject]
+> You: Approve → the output comes back in the chat.
+
+Why an email can never do this:
+- The command must be fixed text the planner wrote from **your** message. It
+  can't contain anything from an email, by construction.
+- A command inside a loop over emails, or after an "if" on what an email said,
+  is refused.
+- **Every** command is asked in Telegram with its exact text. There is no
+  "approve always", and no rule can let one run by itself.
+- It runs through a small service on the server (`hostd.py`, as root) that
+  only Hester's container can reach, and that keeps its own record of every
+  command: `./hester commands log`. `./hester commands off` turns it off.
+
+Hester's container itself still sees only its own folder.
+
+## A server for several people (self-hosted)
+
+The same install command; choose **2. A server for several people**
+(needs Docker 26+). It asks for the address for invite links (optional), your name and an admin
+password, then starts everything. Running it again updates Hester and keeps
+all agents, keys and memory. By hand: see the top of `docker-compose.yml`.
+
+The admin page is private: `ssh -L 8080:127.0.0.1:8080 you@server`, then open
+http://localhost:8080.
+
+**What runs, and why it's split this way:**
+
+- **`hester-admin`**, the admin page. You create agents there (Gmail address,
+  model and limits, OpenRouter key, Telegram bot token), start and stop them,
+  edit rules and see crashes. It starts **one container per agent** through
+  `docker-proxy`. Never public.
+- **One container per agent** (`hester-agent-<name>`): it sees only its own
+  folder, runs as a regular user with no capabilities and a read-only root,
+  has 256 MB / half a CPU / 128 processes, and sits on an egress-only network
+  where agents can't reach each other. No secrets in its environment.
+- **`hester-join`**, the invite pages, the only public part (HTTPS by Caddy
+  when you give an address). It has **no Docker access**: it only saves the
+  person's Gmail app password and Telegram chat, and the admin side starts
+  their container.
+
+**Adding a person:** create the agent → **Create invite link** → send it.
+The link opens a step-by-step guide: they create a Gmail app password (checked
+against Gmail before it's saved), agree to where their mail goes, open their
+bot from the page and press Start. Their Hester starts by itself. The link
+is valid 7 days, stored only as a hash, and dies once setup is done. Only
+whoever opened the bot through that link can become its owner.
+
+**Good to know:**
+- The admin password is set on the command line only, stored as a scrypt
+  hash; 5 wrong passwords lock that address for 15 minutes.
+- Keys are never shown again after they're saved.
+- The admin page shows crashes and logs, not what people asked or got.
+- Each person needs their **own Telegram bot** (from @BotFather).
+- Their mail passes through your server and on to OpenRouter. The invite page
+  tells them so and asks them to agree.
+- Whoever controls `hester-admin` can create containers, which on Docker means
+  control of the server. That's why it's never public.
+
+Without Docker (development): `python -m agent admin password --home ./hester-home`,
+then `python -m agent admin serve --home ./hester-home` (each bot is a local
+process). A single folder also still works by itself:
 `python -m agent init ./dana --email dana@gmail.com`.
 
 ## Approvals on Telegram

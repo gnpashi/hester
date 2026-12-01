@@ -135,7 +135,8 @@ class TelegramApprover:
             # One button per row: full-width buttons are easier to read and to press.
             "reply_markup": {"inline_keyboard": [
                 [{"text": "אשר פעם אחת", "callback_data": f"{qid}:o"}],
-                [{"text": "אשר תמיד", "callback_data": f"{qid}:a"}],
+                *([] if request.action == "run_command" else  # a command is never approved for always
+                  [[{"text": "אשר תמיד", "callback_data": f"{qid}:a"}]]),
                 [{"text": "דחה", "callback_data": f"{qid}:r"}],
             ]},
         })

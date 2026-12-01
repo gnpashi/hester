@@ -1,0 +1,31 @@
+# Your own Hester on your own server: one container, nothing public.
+# The easy way: the one-command install, then `./hester` (see README).
+#
+# By hand:
+#   docker compose -f docker-compose.single.yml build
+#   docker compose -f docker-compose.single.yml run --rm hester setup --home /data
+#   docker compose -f docker-compose.single.yml up -d
+#
+# No ports: the bot long-polls Telegram. Your config, rules, keys and memory
+# live in the "hester-data" volume and survive updates.
+
+services:
+  hester:
+    build: .
+    image: hester:latest
+    restart: unless-stopped
+    command: ["bot", "--config", "/data/config.yaml"]
+    volumes:
+      - hester-data:/data
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges"]
+    mem_limit: 256m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options: {max-size: "1m", max-file: "2"}
+
+volumes:
+  hester-data:

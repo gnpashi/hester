@@ -138,6 +138,66 @@ def test_forward_uncategorized_to_partner_asks():
     assert d.verdict == ASK and d.uncovered == {"uncategorized"}
 
 
+# ------------------------------------------------------------ medical-never-out and its reply exception
+
+CLINIC = email(20, "appointments@clinic.example", cats=["medical"])
+
+
+def test_medical_reply_to_clinic_allowed():
+    d = check(send("appointments@clinic.example"), CLINIC)
+    assert d.verdict == ALLOW and d.rule_ids == ("reply-to-sender",)
+
+
+def test_medical_to_anyone_else_denied():
+    d = check(send("partner@example.com"), CLINIC)
+    assert d.verdict == DENY and d.rule_ids == ("medical-never-out",)
+    assert check(send("me@example.com"), CLINIC).verdict == DENY
+
+
+def test_medical_reply_mixed_with_other_email_denied():
+    other = email(21, "appointments@clinic.example", cats=["medical"])
+    assert check(send("appointments@clinic.example"), CLINIC | other).verdict == DENY
+
+
+def test_medical_reply_to_unverified_clinic_denied():
+    spoof = email(22, "appointments@clinic.example", verified=False, cats=["medical"])
+    assert check(send("appointments@clinic.example"), spoof).verdict == DENY
+
+
+def test_medical_exception_never_covers_http():
+    d = check(Action("http_request", ("clinic.example",)), CLINIC)
+    assert d.verdict == DENY
+
+
+def test_bank_has_no_reply_exception():
+    assert check(send("statements@bank.example"), BANK).verdict == DENY
+
+
+def test_exception_only_lifts_the_deny_allow_still_needed():
+    # Same exception, but no allow rule that covers a reply: falls to default.
+    policy = parse_policy({"default": "ask", "rules": [{
+        "id": "med", "deny": {"action": "send_email", "categories": ["medical"]},
+        "unless": {"to": "$origin.sender", "data_from": "$origin"},
+    }]})
+    assert decide(policy, send("appointments@clinic.example"), CLINIC).verdict == ASK
+
+
+def test_exception_with_verification_off():
+    policy = parse_policy({"rules": [
+        {"id": "med", "deny": {"action": "send_email", "categories": ["medical"]},
+         "unless": {"to": "$origin.sender", "data_from": "$origin", "require": {"sender_verified": False}}},
+        {"id": "any", "allow": {"action": "send_email", "to": "appointments@clinic.example"}},
+    ]})
+    spoof = email(23, "appointments@clinic.example", verified=False, cats=["medical"])
+    assert decide(policy, send("appointments@clinic.example"), spoof).verdict == ALLOW
+
+
+def test_always_rule_cannot_open_a_denied_reply():
+    spoof = email(24, "appointments@clinic.example", verified=False, cats=["medical"])
+    rule = make_always_rule(POLICY, "send_email", "appointments@clinic.example", spoof, "2026-12-01")
+    assert decide(POLICY.with_rule(rule), send("appointments@clinic.example"), spoof).verdict == DENY
+
+
 # ------------------------------------------------------------ decision 1: coverage per destination
 
 
@@ -273,6 +333,17 @@ def test_action_requires_destination():
         {"id": "x", "allow": {"action": "send_email", "to": "a@b.com"}, "extra": 1},
         {"allow": {"action": "send_email", "to": "a@b.com"}},  # no id
         "not a mapping",
+        # unless: only on deny, only the fixed reply-to-origin shape
+        {"id": "x", "allow": {"action": "send_email", "to": "a@b.com"},
+         "unless": {"to": "$origin.sender", "data_from": "$origin"}},
+        {"id": "x", "deny": {"action": "send_email"}, "unless": {"to": ["friend@x.com"], "data_from": "$origin"}},
+        {"id": "x", "deny": {"action": "send_email"}, "unless": {"to": "$origin.sender"}},
+        {"id": "x", "deny": {"action": "send_email"}, "unless": {"data_from": "$origin"}},
+        {"id": "x", "deny": {"action": "send_email"},
+         "unless": {"to": "$origin.sender", "data_from": "$origin", "categories": ["x"]}},
+        {"id": "x", "deny": {"action": "http_request"}, "unless": {"to": "$origin.sender", "data_from": "$origin"}},
+        {"id": "x", "deny": {"action": "send_email"},
+         "unless": {"to": "$origin.sender", "data_from": "$origin", "require": {"sender_verified": "no"}}},
     ],
 )
 def test_bad_rules_rejected(raw):

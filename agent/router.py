@@ -4,7 +4,9 @@ This is the security-critical code. It is deterministic, has no external
 dependencies and never calls a model. Evaluation, per destination:
 
   0. Data with no origin (a constant the plan wrote) -> allow.
-  1. Any matching `deny` rule -> deny. Deny always wins.
+  1. Any matching `deny` rule -> deny. Deny always wins. The only way past a
+     deny rule is its own `unless` clause: a reply to the sender of the one
+     email the data came from. Allow rules cannot override a deny.
   2. Keep only `allow` rules that match this action AND this destination and
      whose conditions hold. If every category on the data is covered by one
      of them -> allow.
@@ -38,7 +40,8 @@ DESTINATION_FIELD = {
 }
 KNOWN_ACTIONS = frozenset(DESTINATION_FIELD)
 
-_RULE_KEYS = {"id", "allow", "deny", "require", "created"}
+_RULE_KEYS = {"id", "allow", "deny", "require", "unless", "created"}
+_UNLESS_KEYS = {"to", "data_from", "require"}
 _BODY_KEYS = {"action", "to", "app", "host", "categories", "data_from"}
 _REQUIRE_KEYS = {"sender_verified"}
 _POLICY_KEYS = {"default", "rules"}
@@ -46,6 +49,15 @@ _POLICY_KEYS = {"default", "rules"}
 
 class RuleError(ValueError):
     """The rules file is malformed. Loading fails rather than guessing."""
+
+
+@dataclass(frozen=True)
+class Unless:
+    """The one exception a deny rule may carry: a reply to whoever sent the
+    email, using only that email. Fixed shape on purpose; only the deny rule
+    itself can narrow itself, never an allow rule."""
+
+    require_sender_verified: bool = True
 
 
 @dataclass(frozen=True)
@@ -59,6 +71,7 @@ class Rule:
     categories: frozenset[str] | None = None  # None = all categories
     data_from: str | None = None  # ORIGIN = all data from a single source
     require_sender_verified: bool = False
+    unless: Unless | None = None  # deny rules only
     created: str | None = None
 
 
@@ -130,6 +143,8 @@ def _decide_one(policy: Policy, kind: str, target: str, label: Label) -> Decisio
         if not _destination_matches(rule, kind, target, label):
             continue
         if rule.categories is None or rule.categories & cats:
+            if rule.unless and _unless_holds(rule.unless, kind, target, label):
+                continue  # the rule's own exception; allow rules must still cover it
             return Decision(DENY, (rule.id,), f"denied by rule {rule.id}", target)
 
     applicable = [
@@ -167,6 +182,15 @@ def _destination_matches(rule: Rule, kind: str, target: str, label: Label) -> bo
         # Every piece of data must come from an email this target sent.
         return bool(label.origins) and all(o.sender == target for o in label.origins)
     return target in allowed
+
+
+def _unless_holds(unless: Unless, kind: str, target: str, label: Label) -> bool:
+    """A reply to the sender of the one email the data came from."""
+    if kind != "send_email" or len(label.sources) != 1:
+        return False
+    if not all(o.sender == target for o in label.origins):
+        return False
+    return label.all_senders_verified or not unless.require_sender_verified
 
 
 def _conditions_hold(rule: Rule, label: Label) -> bool:
@@ -312,6 +336,25 @@ def parse_rule(raw: object) -> Rule:
             raise fail("require.sender_verified must be true or false")
         require_verified = value
 
+    unless = None
+    if "unless" in raw:
+        if effect != DENY:
+            raise fail("'unless' only applies to deny rules")
+        u = raw["unless"]
+        if not isinstance(u, dict) or set(u) - _UNLESS_KEYS:
+            raise fail(f"'unless' supports only {sorted(_UNLESS_KEYS)}")
+        if u.get("to") != ORIGIN_SENDER or u.get("data_from") != ORIGIN:
+            raise fail(
+                f"'unless' must say to: \"{ORIGIN_SENDER}\" and data_from: \"{ORIGIN}\" "
+                "(the only exception is a reply to the sender with that email's own data)"
+            )
+        if "send_email" not in actions_set:
+            raise fail("'unless' is a reply exception, so the rule must cover send_email")
+        req = u.get("require", {"sender_verified": True})
+        if not isinstance(req, dict) or set(req) != {"sender_verified"} or not isinstance(req["sender_verified"], bool):
+            raise fail("unless.require supports only sender_verified: true/false")
+        unless = Unless(require_sender_verified=req["sender_verified"])
+
     created = raw.get("created")
     if created is not None:
         created = str(created)
@@ -323,6 +366,7 @@ def parse_rule(raw: object) -> Rule:
         categories=categories,
         data_from=data_from,
         require_sender_verified=require_verified,
+        unless=unless,
         created=created,
         **dests,
     )
@@ -344,6 +388,12 @@ def rule_to_dict(rule: Rule) -> dict:
     out: dict[str, object] = {"id": rule.id, rule.effect: body}
     if rule.require_sender_verified:
         out["require"] = {"sender_verified": True}
+    if rule.unless:
+        out["unless"] = {
+            "to": ORIGIN_SENDER,
+            "data_from": ORIGIN,
+            "require": {"sender_verified": rule.unless.require_sender_verified},
+        }
     if rule.created:
         out["created"] = rule.created
     return out

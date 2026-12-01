@@ -1,6 +1,8 @@
-# mail-agent
+<p align="center"><img src="assets/logo.svg" alt="Hester" width="140"></p>
 
-A personal email agent that cannot be talked into leaking your mail.
+<h1 align="center">Hester</h1>
+
+<p align="center">A personal email agent that cannot be talked into leaking your mail.</p>
 
 Language models read your email, plan what to do and draft replies. A small,
 deterministic router — plain code, no model — decides where every piece of

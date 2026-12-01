@@ -292,7 +292,7 @@ def watch_command(cfg: dict, request: str, plan: dict, *, approver, every_minute
         sleep(every_minutes * 60)
 
 
-BOT_HELP = ("כתוב לי בקשה על המייל שלך, למשל:\n"
+BOT_HELP = ("היי, אני Hester. כתוב לי בקשה על המייל שלך, למשל:\n"
             "• מה הגיע היום?\n"
             "• תענה למיילים החדשים\n"
             "• מה קוד האבטחה מפייסבוק?\n"

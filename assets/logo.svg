@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="332 72 360 360" width="360" height="360" role="img" aria-label="Hester">
+  <defs>
+    <path id="hair" d="M372 315 A140 128 0 0 1 652 315 C590 312 530 296 512 252 C494 296 434 312 372 315 Z"/>
+    <mask id="gap" maskUnits="userSpaceOnUse" x="322" y="80" width="380" height="380">
+      <rect x="322" y="80" width="380" height="380" fill="#fff"/>
+      <use href="#hair" fill="#000" stroke="#000" stroke-width="18" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <circle cx="512" cy="170" r="58" fill="#8E7FB8" mask="url(#gap)"/>
+  <use href="#hair" fill="#8E7FB8"/>
+  <circle cx="450" cy="336" r="11" fill="#8E7FB8"/>
+  <circle cx="575" cy="336" r="11" fill="#8E7FB8"/>
+  <g fill="none" stroke="#8E7FB8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M404 355 L496 355 A46 42 0 0 1 404 355 Z" stroke-width="9"/>
+    <path d="M529 355 L621 355 A46 42 0 0 1 529 355 Z" stroke-width="9"/>
+    <path d="M496 353 Q512 343 529 353" stroke-width="8"/>
+  </g>
+</svg>

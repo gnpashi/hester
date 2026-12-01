@@ -37,6 +37,10 @@ from ..interpreter import ALWAYS, ONCE, REJECT, ApprovalRequest
 
 API = "https://api.telegram.org/bot{token}/{method}"
 PREVIEW_CHARS = 1500
+# Asked about things only the owner's own words can start (never an email),
+# so the hourly cap doesn't cut them off.
+OWNER_ONLY_QUESTIONS = frozenset({"run_command", "approve_script"})
+NO_ALWAYS = frozenset({"run_command", "approve_script"})
 POLL_SECONDS = 25
 
 
@@ -188,7 +192,7 @@ class TelegramApprover:
             # The hourly cap stops emails from flooding the owner with questions.
             # Server commands only ever come from the owner's own request, so a
             # long server task is not cut off by it.
-            if request.action != "run_command":
+            if request.action not in OWNER_ONLY_QUESTIONS:
                 if len(self.asked_at) >= self.max_per_hour:
                     self.skipped.append(request)
                     return REJECT
@@ -199,6 +203,12 @@ class TelegramApprover:
         if self.dispatched:
             with self._lock:
                 self._waiting[qid] = slot
+        if request.action == "approve_script" and len(request.preview) > PREVIEW_CHARS:
+            # The owner must be able to read all of the code they approve.
+            text = request.preview
+            for start in range(0, len(text), 4000):
+                self.call("sendMessage", {**self._where(), "text": text[start:start + 4000],
+                                          "link_preview_options": {"is_disabled": True}})
         msg = self.call("sendMessage", {
             **self._where(),
             "text": question_text(request),
@@ -206,7 +216,7 @@ class TelegramApprover:
             # One button per row: full-width buttons are easier to read and to press.
             "reply_markup": {"inline_keyboard": [
                 [{"text": "אשר פעם אחת", "callback_data": f"{qid}:o"}],
-                *([] if request.action == "run_command" else  # a command is never approved for always
+                *([] if request.action in NO_ALWAYS else  # a command or a script is never approved for always
                   [[{"text": "אשר תמיד", "callback_data": f"{qid}:a"}]]),
                 [{"text": "דחה", "callback_data": f"{qid}:r"}],
             ]},
@@ -308,8 +318,11 @@ class TelegramApprover:
 def question_text(r: ApprovalRequest) -> str:
     lab = r.label.to_dict()
     verified = "מאומת" if lab["sender_verified"] else "לא מאומת"
-    action = {"send_email": "לשלוח מייל", "write_app": "לכתוב לאפליקציה"}.get(r.action, r.action)
+    action = {"send_email": "לשלוח מייל", "write_app": "לכתוב לאפליקציה", "run_skill": "להריץ סקיל ולשלוח",
+              "approve_script": "לאשר את הסקריפט של הסקיל"}.get(r.action, r.action)
     preview = r.preview if len(r.preview) <= PREVIEW_CHARS else r.preview[:PREVIEW_CHARS] + "…"
+    if r.action == "approve_script" and len(r.preview) > PREVIEW_CHARS:
+        preview = "(הקוד המלא בהודעות למעלה: קרא אותו לפני שאתה מאשר)"
     warning = ("⚠️ שולח לא מאומת: הטקסט למטה עלול לנסות לשכנע אותך. אל תפעל לפי מה שכתוב בו.\n"
                if lab["senders"] and not lab["sender_verified"] else "")
     return (

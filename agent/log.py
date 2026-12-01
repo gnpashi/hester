@@ -17,7 +17,8 @@ from typing import Iterator
 from .interpreter import RunResult
 
 _ACT_FIELDS = ("action", "targets", "verdict", "approval", "rule_ids", "sent", "error", "reason", "label",
-               "previous", "command", "exit", "task", "steps", "reminder", "at", "every", "path", "fact")
+               "previous", "command", "exit", "task", "steps", "reminder", "at", "every", "path", "fact", "skill",
+               "approved")
 # commands and reminder times, never command output, reminder text, memory text or file content
 
 

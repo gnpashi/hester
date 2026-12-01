@@ -321,6 +321,26 @@ A plan is {"steps": [...]}. Step kinds:
       are any). JSON gives its structure (fields, lists); a missing file is
       empty. Use it to answer about the file or to update it: read, then
       write_file with replace.
+  {"id": "<name>", "skill": {"name": {"lit": "<skill>"}, "input": "<value>"}}
+      Runs a skill's approved script (the skills are listed above the
+      request) on one input, usually a JSON constant
+      {"lit": {"city": "Haifa"}} or a value; the result is its answer (JSON
+      or text). Follow the skill's instructions for what input it takes.
+      A skill without a script is instructions only: follow them with the
+      other steps. A script that is not approved can't run: tell the owner
+      to approve it instead.
+  {"act": {"save_skill": {"name": {"lit": "<name>"}, "description": {"lit": "<when to use it>"},
+           "instructions": {"lit": "<how>"}, "script": {"lit": "<python>"}, "network": {"lit": ["<host>"]}}}}
+      Creates or changes a skill when the owner asks ("make a skill that
+      ..."). name: lowercase-with-dashes. instructions: how and when to use
+      it, the input it takes. script is optional: Python 3 standard library
+      only, reads one JSON value from stdin, prints the answer to stdout
+      (JSON preferred), no files, no secrets. network: the exact host names
+      the script calls (omit for none). Everything here is a constant: the
+      owner reads and approves the script before it can run.
+  {"act": {"approve_skill": {"name": {"lit": "<name>"}}}}
+      Shows the owner a skill's script to read and approve.
+  {"act": {"delete_skill": {"name": {"lit": "<name>"}}}}
   {"report": ["<value>", ...]}
       Shows something to the owner: answers, summaries, what was found.
       Don't report that an action happened ("Archived ..."): an action can
@@ -355,6 +375,7 @@ Guidelines:
   it: the summary already shows it.
 - Follow what the owner's memory says (shown above the request) unless the
   request says otherwise.
+- When a skill fits the request, follow its instructions and use its script.
 - Put the result in "plan_json" as a JSON string."""
 
 

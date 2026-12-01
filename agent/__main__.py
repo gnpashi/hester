@@ -47,6 +47,7 @@ from .connectors.drafts import DraftsConfig, DraftsOutbox
 from .connectors.mailbox import ImapMailbox, MailboxConfig
 from .connectors.smtp import SmtpConfig, SmtpOutbox
 from .files import Files
+from .sandbox import make_sandbox
 from .interpreter import (ALWAYS, ONCE, REJECT, ApprovalRequest, Interpreter, RecordingMailbox, RecordingOutbox,
                           RejectAll, validate_plan)
 from .models import Drafter, ModelConfig, OpenRouterClient, Planner, Reader
@@ -190,6 +191,12 @@ def files_for(cfg: dict) -> Files:
     return Files(cfg["_base"] / cfg.get("files", "files"))
 
 
+def skills_for(cfg: dict):
+    """The owner's skills (instructions, and scripts they approved)."""
+    from .skills import Skills
+    return Skills(cfg["_base"] / (cfg.get("skills") or {}).get("folder", "skills"))
+
+
 def planner_context(cfg: dict, conversation=None) -> str:
     """What the planner may know besides the request: the time (for
     reminders), the owner's memory and scheduled tasks (the owner's own words
@@ -208,6 +215,9 @@ def planner_context(cfg: dict, conversation=None) -> str:
         lines.append("Scheduled tasks:\n" + "\n".join(
             f"  {r['due'].isoformat(timespec='minutes')}" + (f" every {r['every']}" if r["every"] else "")
             + f": {r['text']}" for r in tasks))
+    skills = skills_for(cfg).context()
+    if skills:
+        lines.append(skills)
     names = files_for(cfg).names()
     if names:
         lines.append("The owner's files: " + ", ".join(names[:50]) + (" ..." if len(names) > 50 else ""))
@@ -262,7 +272,7 @@ def _run_once(cfg: dict, request: str, plan: dict, *, approver, reader, drafter,
         result = Interpreter(policy=policy, store=store, reader=reader, drafter=drafter, outbox=outbox,
                              approver=approver, now=now, memory=state, mailbox=make_mailbox(cfg),
                              host=host, server=server_for(cfg, host, client), files=files_for(cfg),
-                             thread=thread).run(plan)
+                             thread=thread, skills=skills_for(cfg), sandbox=make_sandbox(cfg)).run(plan)
         if hasattr(approver, "finish"):
             approver.finish()
         state.finish_items(result.fetched, result.failed, now)
@@ -294,6 +304,10 @@ def main(argv: list[str] | None = None) -> int:
     rules.add_argument("args", nargs="*", help="rm: <id>; allow: <action> <destination>; merge: <id> <id> ...")
     rules.add_argument("--category", action="append", default=[], help="allow: a category the rule covers")
     rules.add_argument("--config", default="config.yaml")
+    sk = sub.add_parser("skills", help="list skills, or read and approve a skill's script")
+    sk.add_argument("action", choices=["list", "approve", "rm"])
+    sk.add_argument("name", nargs="?", default="")
+    sk.add_argument("--config", default="config.yaml")
     logp = sub.add_parser("log", help="show the flow log")
     logp.add_argument("--last", type=int, default=50, help="how many entries to show")
     logp.add_argument("--config", default="config.yaml")
@@ -338,6 +352,8 @@ def main(argv: list[str] | None = None) -> int:
         return telegram_command(cfg, args.action)
     if args.cmd == "rules":
         return rules_command(cfg, args.action, args.args, args.category)
+    if args.cmd == "skills":
+        return skills_command(cfg, args.action, args.name)
     if args.cmd == "log":
         entries = list(flowlog.read(log_path(cfg)))[-args.last:]
         for e in entries:
@@ -420,7 +436,7 @@ BOT_HELP = ("היי, אני Hester. כתוב לי בקשה, למשל:\n"
             "• כל בוקר ב-7 תגידי לי מה הגיע מאתמול\n"
             "• תזכרי שרואת החשבון שלי היא dana@example.com\n"
             "אפשר להמשיך משם: «תענה לשני», «תארכב את זה». /new מתחיל שיחה חדשה, "
-            "/reminders מראה תזכורות ומשימות מתוזמנות, /memory מראה מה אני זוכרת.\n"
+            "/reminders מראה תזכורות ומשימות מתוזמנות, /memory מראה מה אני זוכרת, /skills מראה סקילים.\n"
             "אפשר לשלוח כמה בקשות בלי לחכות: כל תשובה תגיע כתגובה להודעה שלה.\n"
             "על כל דבר שהכללים לא מתירים, אשאל אותך כאן לפני שהוא יוצא.")
 
@@ -466,6 +482,7 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
             {"command": "new", "description": "שיחה חדשה"},
             {"command": "reminders", "description": "תזכורות ומשימות מתוזמנות"},
             {"command": "memory", "description": "מה Hester זוכרת"},
+            {"command": "skills", "description": "הסקילים שלי"},
             {"command": "help", "description": "מה אפשר לבקש"},
         ]})
     except Exception:
@@ -552,6 +569,9 @@ def bot_shortcut(cfg: dict, approver, text: str, conv: Conversation) -> bool:
             state.close()
         approver.say("בוטל." if ok else "לא מצאתי תזכורת או משימה כזו.")
         return True
+    if text.split("@")[0] == "/skills":
+        approver.say(skills_text(cfg))
+        return True
     if text.split("@")[0] == "/memory":
         approver.say(memory_text(cfg))
         return True
@@ -588,6 +608,25 @@ def reminders_text(cfg: dict) -> str:
             every = {"day": " (כל יום)", "week": " (כל שבוע)"}.get(r["every"] or "", "")
             lines.append(f"• {r['due'].strftime('%d/%m %H:%M')}{every}: {r['text'][:200]}   "
                          f"ביטול: /cancel_{r['id']}")
+    return "\n".join(lines)
+
+
+def skills_text(cfg: dict) -> str:
+    skills = skills_for(cfg)
+    good, bad = skills.all()
+    if not good and not bad:
+        return ("אין סקילים. אפשר לבקש למשל: «תיצרי סקיל בשם weather שמביא תחזית מ-api.open-meteo.com», "
+                "ולפני שסקריפט רץ תקבלי ממני את הקוד לאישור.")
+    lines = ["הסקילים שלך:"]
+    for s in good:
+        if s.script is None:
+            how = "הוראות בלבד"
+        elif skills.approved(s):
+            how = "סקריפט מאושר" + (f", ניגש ל: {', '.join(s.network)}" if s.network else ", בלי רשת")
+        else:
+            how = f"סקריפט לא מאושר: כדי לאשר, כתוב «תאשרי את הסקיל {s.name}»"
+        lines.append(f"• {s.name}: {s.description} ({how})")
+    lines += [f"⚠️ {b}" for b in bad]
     return "\n".join(lines)
 
 
@@ -734,6 +773,37 @@ def init_command(folder: str, email: str) -> int:
     return 0
 
 
+def skills_command(cfg: dict, action: str, name: str, ask=input) -> int:
+    """For a script written by hand on the server: read it here, then approve."""
+    skills = skills_for(cfg)
+    if action == "list":
+        good, bad = skills.all()
+        for s in good:
+            status = ("instructions only" if s.script is None else
+                      "approved" if skills.approved(s) else "NOT approved")
+            print(f"{s.name:20} {status:14} {s.description}")
+        for b in bad:
+            print(f"broken: {b}")
+        if not good and not bad:
+            print(f"no skills in {skills.root}")
+        return 0
+    if not name:
+        raise SystemExit(f"skills {action} needs a skill name")
+    if action == "rm":
+        print("removed" if skills.remove(name) else f"there is no skill {name}")
+        return 0
+    skill = skills.load(name)
+    if skill.script is None:
+        raise SystemExit(f"{name} has no script")
+    print(skill.review_text())
+    if ask("\nApprove this exact script? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("not approved")
+        return 1
+    skills.approve(skill)
+    print("approved")
+    return 0
+
+
 def rules_command(cfg: dict, action: str, args: list[str], categories: list[str]) -> int:
     path = rules_path(cfg)
     log = log_path(cfg)
@@ -793,7 +863,11 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
     reminders = [e for e in acts if e.get("sent") and e["action"] in ("remind", "schedule")]
     written = [e for e in acts if e.get("sent") and e["action"] == "write_file"]
     remembered = [e for e in acts if e.get("sent") and e["action"] in ("remember", "forget")]
-    server_acts = ("run_command", "server_task", "remind", "write_file", "schedule", "remember", "forget")
+    skill_changes = [e for e in acts if e.get("sent") and e["action"] in ("save_skill", "approve_skill",
+                                                                         "delete_skill")]
+    skill_runs = [e for e in acts if e.get("sent") and e["action"] == "run_skill"]
+    server_acts = ("run_command", "server_task", "remind", "write_file", "schedule", "remember", "forget",
+                   "save_skill", "approve_skill", "delete_skill", "run_skill")
     sent = [e for e in acts if e.get("sent") and e["action"] not in MAILBOX_ACTIONS and e["action"] not in server_acts]
     tidied = [e for e in acts if e.get("sent") and e["action"] in MAILBOX_ACTIONS]
     blocked = [e for e in acts if e["verdict"] == "deny"]
@@ -808,7 +882,8 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
                 if commands or tasks else "")
              + (f" · reminders {len(reminders)}" if reminders else "")
              + (f" · files {len(written)}" if written else "")
-             + (f" · memory {len(remembered)}" if remembered else "")]
+             + (f" · memory {len(remembered)}" if remembered else "")
+             + (f" · skills {len(skill_runs) + len(skill_changes)}" if skill_runs or skill_changes else "")]
     if not full:
         return lines
     for title, group in ((sent_word, sent), ("blocked", blocked), ("not approved", waiting), ("failed", failed)):
@@ -828,6 +903,15 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
             lines.append(f"  remembered   {e.get('text', '')[:200]}   (forget: /forget_{e['fact']})")
         else:
             lines.append(f"  forgot       m{e['fact']}")
+    for e in skill_changes:
+        if e["action"] == "delete_skill":
+            lines.append(f"  skill        deleted {e['skill']}")
+        else:
+            state_word = ("script approved" if e.get("approved") else
+                          "script NOT approved: it won't run" if e.get("approval") == REJECT else "saved")
+            lines.append(f"  skill        {e['skill']}: {state_word}")
+    for e in skill_runs:
+        lines.append(f"  skill run    {e['skill']}" + (f" -> {', '.join(e['targets'])}" if e["targets"] else ""))
     for e in written:
         lines.append(f"  file         {e.get('note', e.get('path', ''))}")
     for e in commands:

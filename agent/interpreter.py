@@ -28,6 +28,8 @@ Step forms (see SPEC.md, "שפת התוכנית"):
   {"act": {"remind": {"at": {"lit": "tomorrow 09:00"}, "text": {"lit": "call the bank"}}}}
   {"act": {"write_file": {"path": {"lit": "contacts.json"}, "data": "info", "mode": {"lit": "append"}}}}
   {"id": "c", "read": {"path": {"lit": "contacts.json"}}}
+  {"id": "w", "skill": {"name": {"lit": "weather"}, "input": {"lit": {"city": "Haifa"}}}}
+  {"act": {"save_skill": {"name": {"lit": "weather"}, "description": {"lit": "..."}, "script": {"lit": "..."}}}}
   {"report": ["info.summary"]}
 
 A bare string is a reference to a value. A constant is written {"lit": ...}.
@@ -36,14 +38,16 @@ Names defined inside a branch or a loop body are not visible after it.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from .connectors.eml import Item
-from .files import FileError, check_path, labeled
-from .labels import Label
+from .files import FileError, check_path, labeled, plain
+from .labels import Label, Origin
+from .skills import SkillError, check_name, make_skill
 from .router import ALLOW, ASK, DENY, MAILBOX_ACTIONS, Action, Policy, decide, make_always_rule
 from .schemas import DRAFT_KINDS, MAX_QUESTION_CHARS, SCHEMAS, ModelOutputError, validate, validate_draft
 from .state import REJECTED, SENT, action_key
@@ -173,17 +177,20 @@ def reply_subject(subject: str) -> str:
 
 _NAME = r"[a-z_][a-z0-9_]*"
 _REF = re.compile(rf"^{_NAME}(\.{_NAME})*$")
-_STEP_KINDS = ("fetch", "extract", "draft", "read", "if", "for_each", "act", "report")
+_STEP_KINDS = ("fetch", "extract", "draft", "read", "skill", "if", "for_each", "act", "report")
 _ACT_FIELDS = {"send_email": {"to", "body", "subject", "in_reply_to"}, "write_app": {"app", "data"},
                "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"},
                "run_command": {"command"}, "server_task": {"task"},
                "remind": {"at", "text", "every"}, "write_file": {"path", "data", "mode"},
-               "remember": {"fact"}, "forget": {"fact"}, "schedule": {"request", "at", "every"}}
+               "remember": {"fact"}, "forget": {"fact"}, "schedule": {"request", "at", "every"},
+               "save_skill": {"name", "description", "instructions", "script", "network", "timeout"},
+               "approve_skill": {"name"}, "delete_skill": {"name"}}
 _ACT_REQUIRED = {"send_email": {"to", "body"}, "write_app": {"app", "data"},
                  "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"},
                  "run_command": {"command"}, "server_task": {"task"},
                  "remind": {"at", "text"}, "write_file": {"path", "data"},
-                 "remember": {"fact"}, "forget": {"fact"}, "schedule": {"request", "at"}}
+                 "remember": {"fact"}, "forget": {"fact"}, "schedule": {"request", "at"},
+                 "save_skill": {"name", "description"}, "approve_skill": {"name"}, "delete_skill": {"name"}}
 MAX_COMMAND_CHARS = 2000
 _SERVER_ACTIONS = frozenset({"run_command", "server_task"})
 # A server command is the most powerful action there is, so three locks:
@@ -206,6 +213,12 @@ MAX_REMINDER_DAYS = 400
 # in the plan (never a reference), and not inside a loop or an "if" over
 # emails. Otherwise an email could plant a lasting instruction.
 _OWNER_ONLY = {"remember": "fact", "schedule": "request"}
+# Skills are the same kind of thing (instructions and code the agent follows
+# later), so every field of these is a constant, and they are refused under
+# an email-dependent loop or "if". A script also needs the owner to read and
+# approve the exact code (agent/skills.py).
+_SKILL_ACTIONS = ("save_skill", "approve_skill", "delete_skill")
+MAX_SKILL_RUNS = 20
 MAX_REQUEST_CHARS = 1000
 
 
@@ -256,7 +269,7 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
         if set(step) - allowed:
             raise PlanError(f"{kind}: unexpected keys {sorted(set(step) - allowed)}")
 
-        produces = kind in ("fetch", "extract", "draft", "read")
+        produces = kind in ("fetch", "extract", "draft", "read", "skill")
         if produces:
             sid = step.get("id")
             if not isinstance(sid, str) or not re.fullmatch(_NAME, sid):
@@ -273,6 +286,16 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
             ids = body.get("ids")
             if ids is not None and (not isinstance(ids, list) or not all(isinstance(i, str) for i in ids)):
                 raise PlanError("fetch ids must be a list of email ids")
+        elif kind == "skill":
+            if not isinstance(body, dict) or set(body) - {"name", "input"} or _lit_str(body, "name") is None:
+                raise PlanError('skill takes a fixed name and an optional input: '
+                                '{"name": {"lit": "weather"}, "input": "<value>"}')
+            try:
+                check_name(body["name"]["lit"])
+            except SkillError as e:
+                raise PlanError(str(e)) from None
+            if "input" in body:
+                _check_operand(body["input"], scope)
         elif kind == "read":
             if not isinstance(body, dict) or set(body) != {"path"} or _lit_str(body, "path") is None:
                 raise PlanError('read takes a fixed file name: {"path": {"lit": "contacts.json"}}')
@@ -339,6 +362,14 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
             if action in _OWNER_ONLY and _lit_str(args, _OWNER_ONLY[action]) is None:
                 raise PlanError(f'{action} takes the owner\'s words as a constant: '
                                 f'{{"{_OWNER_ONLY[action]}": {{"lit": "..."}}}}')
+            if action in _SKILL_ACTIONS:
+                for key, v in args.items():
+                    if not (isinstance(v, dict) and set(v) == {"lit"}):
+                        raise PlanError(f'{action} takes only constants: {{"{key}": {{"lit": ...}}}}')
+                try:
+                    check_name(args["name"]["lit"])
+                except SkillError as e:
+                    raise PlanError(str(e)) from None
             if action == "forget":
                 f = args["fact"]
                 if not (isinstance(f, dict) and set(f) == {"lit"} and _fact_id(f["lit"]) is not None):
@@ -431,8 +462,12 @@ class Interpreter:
         server=None,  # agent.server_agent.ServerAgent: works on the server in steps
         files=None,  # agent.files.Files: the owner's folder of files
         thread: int = 0,  # the chat thread a reminder goes back to
+        skills=None,  # agent.skills.Skills: the owner's skills
+        sandbox=None,  # agent.sandbox: where approved scripts run
     ) -> None:
         self.files = files
+        self.skills = skills
+        self.sandbox = sandbox
         self.thread = thread
         self.host = host
         self.server = server
@@ -453,6 +488,7 @@ class Interpreter:
         self._reports: list[dict] = []
         self._steps = 0
         self._actions = 0
+        self._skill_runs = 0
         self._fetched: set[str] = set()
         self._seen: dict[str, tuple] = {}
         try:
@@ -483,6 +519,8 @@ class Interpreter:
                     env[step["id"]] = self.files.read(step["read"]["path"]["lit"]).joined(pc)
                 except FileError as e:
                     raise _Abort(str(e)) from None
+            elif "skill" in step:
+                env[step["id"]] = self._skill(step["skill"], env, pc)
             elif "if" in step:
                 taken, cond_label = self._condition(step["if"], env)
                 branch = step["then"] if taken else step.get("else", [])
@@ -576,6 +614,9 @@ class Interpreter:
             return
         if action in ("remember", "forget"):
             self._memory(action, operands, label, event)
+            return
+        if action in _SKILL_ACTIONS:
+            self._skill_change(action, operands, label, event)
             return
         try:
             if action == "send_email":
@@ -757,6 +798,131 @@ class Interpreter:
             self._events.append({**event, "verdict": DENY, "rule_ids": [], "reason": str(e)})
             return
         self._events.append({**event, "verdict": ALLOW, "rule_ids": [], "sent": True, **extra})
+
+    # -------------------------------------------------------------- skills
+
+    def _skill(self, body: dict, env: dict[str, Value], pc: Label) -> Value:
+        """Run a skill's approved script on one input. Its answer carries the
+        label of the input (and "web" if it may use the network)."""
+        name = body["name"]["lit"]
+        if self.skills is None or self.sandbox is None:
+            raise _Abort("skills are not set up")
+        self._skill_runs += 1
+        if self._skill_runs > MAX_SKILL_RUNS:
+            raise _Abort("skill run limit reached")
+        try:
+            skill = self.skills.load(name)
+        except (SkillError, OSError) as e:
+            raise _Abort(str(e)) from None
+        if skill.script is None:
+            raise _Abort(f"skill {name} has no script: its instructions are for you, follow them")
+        if not self.skills.approved(skill):
+            raise _Abort(f"skill {name}: its script is not approved (or changed since). "
+                         f"Ask: \"approve the {name} skill\" to read it and approve it")
+        value = self._operand(body["input"], env) if "input" in body else Value(None, Label.empty())
+        label = pc | deep_label(value)
+        stdin = json.dumps(plain(value), ensure_ascii=False)
+        event = {"type": "act", "action": "run_skill", "skill": name, "label": label.to_dict(),
+                 "targets": list(skill.network)}
+
+        verdict, approval, rule_ids = ALLOW, None, []
+        if skill.network:
+            # The input leaves to these hosts: the router decides, as for an email.
+            per_target = [decide(self.policy, Action("run_skill", (h,)), label) for h in skill.network]
+            denied = [d for d in per_target if d.verdict == DENY]
+            if denied:
+                self._events.append({**event, "verdict": DENY, "rule_ids": list(denied[0].rule_ids),
+                                     "reason": denied[0].reason})
+                raise _Abort(f"skill {name}: {denied[0].reason}")
+            rule_ids = sorted({r for d in per_target for r in d.rule_ids})
+            asking = [d for d in per_target if d.verdict == ASK]
+            if asking:
+                request = ApprovalRequest("run_skill", tuple(d.target for d in asking), label,
+                                          "; ".join(d.reason for d in asking),
+                                          f"Skill {name} sends this to {', '.join(skill.network)}:\n\n{stdin}")
+                approval = self.approver.ask(request)
+                if approval == ALWAYS:
+                    for d in asking:
+                        rule = make_always_rule(self.policy, "run_skill", d.target, label,
+                                                self.now.date().isoformat())
+                        self.policy = self.policy.with_rule(rule)
+                        rule_ids.append(rule.id)
+                elif approval != ONCE:
+                    self._events.append({**event, "verdict": ASK, "approval": REJECT, "rule_ids": rule_ids,
+                                         "reason": request.reason})
+                    raise _Abort(f"skill {name}: not approved")
+                verdict = ASK
+
+        try:
+            result = self.sandbox.run(skill.script, stdin, network=bool(skill.network), timeout=skill.timeout)
+        except OSError as e:
+            self._events.append({**event, "verdict": verdict, "approval": approval, "rule_ids": rule_ids,
+                                 "sent": False, "error": f"{type(e).__name__}: {e}"})
+            raise _Abort(f"skill {name} could not run: {e}") from None
+        if result.exit != 0:
+            self._events.append({**event, "verdict": verdict, "approval": approval, "rule_ids": rule_ids,
+                                 "sent": False, "error": f"exit {result.exit}"})
+            raise _Abort(f"skill {name} failed (exit {result.exit}): {result.stderr.strip()[-500:]}")
+        self._events.append({**event, "verdict": verdict, "approval": approval, "rule_ids": rule_ids, "sent": True})
+        out_label = label
+        if skill.network:
+            out_label = label | Label(frozenset({Origin(f"web:{name}")}))
+        text = result.stdout.strip()
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = text
+        return labeled(data, out_label)
+
+    def _skill_change(self, action: str, operands: dict, label: Label, event: dict) -> None:
+        """Save, approve or delete a skill: only from the owner's own words,
+        and a script only after the owner read the exact code."""
+        name = render(operands["name"])
+        event.update(targets=["skills"], skill=name)
+        try:
+            if self.skills is None:
+                raise ValueError("skills are not set up")
+            if label.sources:
+                raise ValueError("skills can only come from the owner's own words, not from an email")
+            if action == "delete_skill":
+                if not self.skills.remove(name):
+                    raise ValueError(f"there is no skill {name}")
+                self._events.append({**event, "verdict": ALLOW, "rule_ids": [], "sent": True})
+                return
+            if action == "save_skill":
+                def lit(k):
+                    return plain(operands[k]) if k in operands else None
+                skill = make_skill(name, lit("description"), lit("instructions") or "", lit("script"),
+                                   lit("network"), lit("timeout"))
+                was_approved = False
+                if skill.script is not None and name in self.skills.names():
+                    try:
+                        was_approved = self.skills.approved(skill)  # same code and permissions as approved
+                    except (SkillError, OSError):
+                        pass
+                self.skills.save(skill)
+                if skill.script is None or was_approved:
+                    self._events.append({**event, "verdict": ALLOW, "rule_ids": [], "sent": True,
+                                         "approved": was_approved})
+                    return
+            else:
+                skill = self.skills.load(name)
+                if skill.script is None:
+                    raise ValueError(f"skill {name} has no script to approve")
+                if self.skills.approved(skill):
+                    self._events.append({**event, "verdict": ALLOW, "rule_ids": [], "sent": True, "approved": True})
+                    return
+        except (ValueError, OSError, _Abort) as e:  # SkillError is a ValueError
+            self._events.append({**event, "verdict": DENY, "rule_ids": [], "reason": str(e)})
+            return
+        # The script is saved; it runs only once the owner approves this exact code.
+        answer = self.approver.ask(ApprovalRequest(
+            "approve_script", (name,), label, "a script runs only after you read and approve it",
+            skill.review_text()))
+        if answer in (ONCE, ALWAYS):
+            self.skills.approve(skill)
+        self._events.append({**event, "verdict": ASK, "approval": ONCE if answer in (ONCE, ALWAYS) else REJECT,
+                             "rule_ids": [], "sent": True, "approved": answer in (ONCE, ALWAYS)})
 
     # -------------------------------------------------------------- values
 

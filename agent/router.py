@@ -48,6 +48,7 @@ DESTINATION_FIELD = {
     "run_command": None,  # a command on the owner's server: always asked, see interpreter
     "server_task": None,  # a task for the server agent: each of its commands is asked
     "write_file": None,  # a file in the agent's own folder; the name is a constant from the owner
+    "run_skill": "host",  # a skill script that may send its input to these hosts
     "archive": None,  # the destination is the email itself
     "mark_read": None,
     "trash": None,
@@ -324,12 +325,15 @@ def parse_rule(raw: object) -> Rule:
     for kind, dest_field in DESTINATION_FIELD.items():
         if dest_field is None:
             continue
+        users = sorted(k for k, f in DESTINATION_FIELD.items() if f == dest_field)  # host: http_request, run_skill
         if dest_field not in body:
             if effect == ALLOW and kind in actions_set and dest_field in _REQUIRED_DEST:
                 raise fail(f"an allow rule for {kind} must say '{dest_field}'")
             continue
+        if not actions_set & set(users):
+            raise fail(f"'{dest_field}' only applies to {' or '.join(users)}, which this rule does not list")
         if kind not in actions_set:
-            raise fail(f"'{dest_field}' only applies to {kind}, which this rule does not list")
+            continue
         value = body[dest_field]
         if value == ORIGIN_SENDER:
             if dest_field != "to":

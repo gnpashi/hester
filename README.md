@@ -129,6 +129,48 @@ back to answer or update it.
   other action (it asks unless a rule allows `write_file`); your own values
   are written without asking.
 
+## Skills
+
+A skill is a procedure you give the agent: instructions in your words, and
+optionally a small Python script. "Make a skill called weather that gets the
+forecast for a city from api.open-meteo.com", or "make a skill
+'morning-routine': what came in since yesterday and my reminders for today".
+Then just ask ("what's the weather in Haifa?") and the planner uses it.
+
+Each skill is a folder `skills/<name>/` with `SKILL.md` (a description, what
+the script may reach, then the instructions) and an optional `script.py`
+that reads JSON on stdin and prints its answer. You can write them by hand
+too. `/skills` lists them.
+
+What keeps a script safe:
+
+- **You read and approve the exact code.** A new or changed script is sent
+  to you in full in Telegram (or `python -m agent skills approve <name>` for
+  one you wrote by hand). The approval is tied to a hash of the code and its
+  permissions: change either, and it won't run until you approve it again.
+  There is no "approve always" for code.
+- **Only your words make or change skills.** Nothing an email says can
+  create a skill or edit its instructions.
+- **Data goes in as data.** Input is JSON on stdin, never part of a command
+  line, so email text can't become code.
+- **Labels go through.** The answer carries the labels of what went in, so a
+  script can't wash email data. A script that uses the network adds a "web"
+  label: its answer is treated like untrusted mail.
+- **The network is an action.** A script that declares hosts (`network:
+  [api.open-meteo.com]`) sends its input there, so the rules decide, like for
+  an email: asked by default when the input came from your mail, with
+  "approve always" making a rule for that host.
+- **A sandbox.** `skills.sandbox` in the config:
+  - `docker`: a throwaway container per run, no network unless declared,
+    read-only, no capabilities, 128 MB, user nobody.
+  - `host`: the same container, started by `hostd.py` on the server. This is
+    the default when server commands are on. Use it on a server: inside
+    Hester's own container a script could read her folder.
+  - `subprocess`: the default otherwise, for your own computer. A plain
+    Python process with no keys in its environment, an empty folder and a
+    time limit. It does not block the network or files: there, the
+    approved code is the protection.
+
 ## Tidying the mailbox
 
 The agent can archive, mark as read, label and move to trash

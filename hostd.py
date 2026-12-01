@@ -11,14 +11,20 @@ email) and you pressed Approve on the exact text.
 Every command and its exit code are appended to the log file, so there is a
 record on the server itself of everything that ran.
 
+It also runs approved skill scripts ({"sandbox": ...}) in a throwaway Docker
+container: no network unless the skill declared hosts, read-only, no
+capabilities, user nobody. The log gets a hash of the script, not its input.
+
   python3 hostd.py --socket /run/hester/host.sock --uid 10001 --log /var/log/hester-commands.log
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import secrets
 import socketserver
 import subprocess
 import time
@@ -26,6 +32,36 @@ import time
 MAX_COMMAND = 2000
 MAX_OUTPUT = 3500
 TIMEOUT = 120
+MAX_REQUEST = 2_000_000  # a skill's script and its input
+MAX_SCRIPT = 50_000
+MAX_SANDBOX_OUTPUT = 200_000
+
+
+def docker_args(code: str, network: bool, image: str, name: str) -> list:
+    """Kept in step with agent/sandbox.py."""
+    return ["docker", "run", "--rm", "-i", "--name", name, "--network", "bridge" if network else "none",
+            "--read-only", "--tmpfs", "/tmp:size=16m", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges", "--memory", "128m", "--pids-limit", "64",
+            "--user", "65534:65534", "--env", "HOME=/tmp", "--workdir", "/tmp",
+            image, "python", "-I", "-c", code]
+
+
+def sandbox(req: dict) -> dict:
+    code, stdin = req["code"], req.get("input", "")
+    timeout = int(req.get("timeout", 30))
+    image = req.get("image") or "python:3.12-slim"
+    if not (isinstance(code, str) and code.strip() and len(code) <= MAX_SCRIPT and isinstance(stdin, str)
+            and 1 <= timeout <= TIMEOUT and isinstance(image, str) and image.replace("/", "").replace(":", "")
+            .replace(".", "").replace("-", "").replace("_", "").isalnum()):
+        raise ValueError("bad sandbox request")
+    name = "hester-skill-" + secrets.token_hex(6)
+    try:
+        p = subprocess.run(docker_args(code, bool(req.get("network")), image, name), input=stdin,
+                           capture_output=True, text=True, timeout=timeout + 15)
+        return {"exit": p.returncode, "stdout": p.stdout[:MAX_SANDBOX_OUTPUT], "stderr": p.stderr[-5000:]}
+    except subprocess.TimeoutExpired:
+        subprocess.run(["docker", "kill", name], capture_output=True)
+        return {"exit": 124, "stdout": "", "stderr": f"stopped after {timeout} seconds"}
 
 
 def run(command: str, timeout: int = TIMEOUT) -> tuple[int, str]:
@@ -46,7 +82,18 @@ def make_handler(log_path: str | None):
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             try:
-                req = json.loads(self.rfile.readline(MAX_COMMAND * 2 + 100))
+                req = json.loads(self.rfile.readline(MAX_REQUEST))
+                if "sandbox" in req:
+                    started = time.strftime("%Y-%m-%d %H:%M:%S")
+                    reply = sandbox(req["sandbox"])
+                    if log_path:
+                        digest = hashlib.sha256(req["sandbox"]["code"].encode()).hexdigest()[:16]
+                        with open(log_path, "a", encoding="utf-8") as fh:
+                            fh.write(json.dumps({"at": started, "skill_script": digest,
+                                                 "network": bool(req["sandbox"].get("network")),
+                                                 "exit": reply["exit"]}) + "\n")
+                    self.wfile.write(json.dumps(reply).encode() + b"\n")
+                    return
                 command = req["command"]
                 if not isinstance(command, str) or not command.strip() or len(command) > MAX_COMMAND:
                     raise ValueError("bad command")

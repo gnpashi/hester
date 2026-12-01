@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from email import message_from_bytes, policy
 from email.message import EmailMessage
 from email.utils import getaddresses, parsedate_to_datetime
@@ -139,9 +139,12 @@ def _aligned(a: str, b: str) -> bool:
 
 def _date(msg: EmailMessage) -> datetime | None:
     try:
-        return parsedate_to_datetime(str(msg["Date"])) if msg["Date"] else None
+        d = parsedate_to_datetime(str(msg["Date"])) if msg["Date"] else None
     except (TypeError, ValueError):
         return None
+    # "-0000" (or no zone at all) means "zone unknown", and Python then gives a
+    # date without a zone, which can't be compared with "today 00:00". Take UTC.
+    return d.replace(tzinfo=timezone.utc) if d is not None and d.tzinfo is None else d
 
 
 def _addresses(msg: EmailMessage, header: str) -> tuple[str, ...]:

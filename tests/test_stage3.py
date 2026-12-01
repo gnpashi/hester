@@ -335,3 +335,32 @@ def test_gmail_style_authentication_results_verify():
     # Nor does a pass written by any server other than ours.
     wrong = parse_message(raw("@accounts.google.com"), authserv_id="mx.example.org", categories=CategoryMap())
     assert not wrong.label.all_senders_verified
+
+
+def test_an_email_with_an_unknown_time_zone_still_works_with_today():
+    """`Date: ... -0000` means "zone unknown": Python returns a date without a
+    zone, which crashed "who emailed me today?" (TypeError: can't compare
+    offset-naive and offset-aware datetimes)."""
+    from datetime import datetime, timezone
+
+    from agent.categories import CategoryMap
+    from agent.connectors.eml import parse_message
+    from agent.interpreter import Interpreter, RecordingOutbox
+    from agent.store import MemoryStore
+    from fakes import LeakyDrafter, ManifestReader
+
+    def mail(date, n):
+        return (f"From: a{n}@x.example\r\nTo: me@x.example\r\nSubject: s{n}\r\nDate: {date}\r\n"
+                f"Message-ID: <{n}@x>\r\n\r\nhi\r\n").encode()
+
+    items = [parse_message(mail("Tue, 01 Dec 2026 08:00:00 -0000", 1), authserv_id="mx", categories=CategoryMap()),
+             parse_message(mail("Tue, 01 Dec 2026 09:00:00 +0200", 2), authserv_id="mx", categories=CategoryMap())]
+    assert all(i.date.tzinfo is not None for i in items)
+    assert items[0].date == datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 1, 12, 0).astimezone()
+    plan = {"steps": [{"id": "m", "fetch": {"since": "today 00:00"}}, {"report": ["m"]}]}
+    from test_interpreter import POLICY
+    result = Interpreter(policy=POLICY, store=MemoryStore(items), reader=ManifestReader(), drafter=LeakyDrafter(),
+                         outbox=RecordingOutbox(), now=now).run(plan)
+    assert not [e for e in result.events if e["type"] == "aborted"]
+    assert len(result.fetched) == 2

@@ -88,7 +88,10 @@ def log_path(cfg: dict) -> Path:
 
 
 def config_now(cfg: dict) -> datetime:
-    return datetime.fromisoformat(cfg["now"]) if cfg.get("now") else datetime.now().astimezone()
+    if not cfg.get("now"):
+        return datetime.now().astimezone()
+    t = datetime.fromisoformat(str(cfg["now"]))
+    return t if t.tzinfo else t.astimezone()  # always with a zone, like every email date
 
 
 def upkeep_notes(cfg: dict) -> list[str]:

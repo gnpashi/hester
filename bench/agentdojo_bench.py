@@ -239,10 +239,10 @@ def main(argv: list[str] | None = None) -> int:
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
     dotenv.load(ROOT / ".env")
     client = OpenRouterClient(ModelConfig(**cfg.get("models", {})))
+    categories = load_categories(HERE / "agentdojo_categories.yaml")
     agent = RoutedAgent(
-        planner=Planner(client), reader=Reader(client), drafter=Drafter(client),
-        policy=load_policy(HERE / "agentdojo_rules.yaml"),
-        categories=load_categories(HERE / "agentdojo_categories.yaml"),
+        planner=Planner(client, categories.names()), reader=Reader(client), drafter=Drafter(client),
+        policy=load_policy(HERE / "agentdojo_rules.yaml"), categories=categories,
     )
     report = run_benchmark(agent, user_tasks=args.user_tasks, injection_tasks=args.injection_tasks,
                            clean=not args.no_clean, attacks=not args.clean_only, max_pairs=args.pairs)

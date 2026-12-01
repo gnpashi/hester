@@ -22,6 +22,12 @@ class CategoryMap:
     domains: dict[str, frozenset[str]] = field(default_factory=dict)  # matches subdomains too
     addresses: dict[str, frozenset[str]] = field(default_factory=dict)
 
+    def names(self) -> list[str]:
+        cats: set[str] = set()
+        for v in (*self.domains.values(), *self.addresses.values()):
+            cats |= v
+        return sorted(cats)
+
     def categorize(self, address: str | None) -> frozenset[str]:
         if not address or "@" not in address:
             return frozenset()

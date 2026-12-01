@@ -150,7 +150,8 @@ def main(argv: list[str] | None = None) -> int:
         if not args.request:
             raise SystemExit("give a request, or --plan-file")
         client = OpenRouterClient(model_cfg)
-        plan = Planner(client).plan(args.request, validate_plan)
+        categories = load_categories(cfg["_base"] / cfg.get("categories", "categories.yaml"))
+        plan = Planner(client, categories.names()).plan(args.request, validate_plan)
 
     print("plan:")
     print(json.dumps(plan, ensure_ascii=False, indent=2))

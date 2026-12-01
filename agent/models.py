@@ -238,8 +238,8 @@ A plan is {"steps": [...]}. Step kinds:
   {"id": "<name>", "fetch": {<filters>}}
       Get emails. Filters (all optional): "since" and "until" ("today HH:MM",
       "yesterday HH:MM" or an ISO time), "unread" (true/false), "sender"
-      (address), "category" (one of: work, bank, medical, shopping, tax, home,
-      personal), "limit" (number). Result: a list of emails.
+      (address), "category" (one of: {categories}), "limit" (number).
+      Result: a list of emails.
   {"for_each": "<list>", "as": "<name>", "do": [steps]}
   {"id": "<name>", "extract": {"from": "<email>", "schema": "triage_v1"}}
       Reads one email. triage_v1 gives: summary (text), needs_reply (true/false),
@@ -269,13 +269,19 @@ Guidelines:
 - Give a draft only the inputs it needs: the email itself and its extracted
   fields. Do not mix several emails into one draft unless the owner asked.
 - Prefer one email per for_each iteration.
+- Filter by "category" only when the owner names that kind of mail. Categories
+  come from the sender's address and many emails have none, so a category
+  filter you guessed can silently miss the email the owner means.
 - Put the result in "plan_json" as a JSON string."""
 
 
 class Planner:
-    def __init__(self, client: OpenRouterClient, attempts: int = 2) -> None:
+    def __init__(self, client: OpenRouterClient, categories: list[str] | None = None, attempts: int = 2) -> None:
         self.client = client
         self.cfg = client.cfg
+        names = ", ".join(sorted(categories or [])) or "(none configured)"
+        # str.replace, not .format: the prompt is full of JSON braces.
+        self.system = PLANNER_SYSTEM.replace("{categories}", names)
         self.attempts = attempts
 
     def plan(self, request: str, validate) -> dict:
@@ -292,7 +298,7 @@ class Planner:
             prompt = user if not last_error else (
                 f"{user}\n\nYour previous plan was rejected: {last_error}\nWrite a corrected plan."
             )
-            text = self.client.complete(model=self.cfg.planner_model or self.cfg.model, system=PLANNER_SYSTEM,
+            text = self.client.complete(model=self.cfg.planner_model or self.cfg.model, system=self.system,
                                         user=prompt, effort=self.cfg.planner_effort,
                                         schema=schema, schema_name="plan")
             try:

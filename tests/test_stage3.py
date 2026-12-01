@@ -168,6 +168,14 @@ def test_planner_sees_only_the_request():
     assert body["response_format"]["json_schema"]["name"] == "plan"
 
 
+def test_planner_lists_the_configured_categories():
+    c, post = client(plan_answer(GOOD_PLAN))
+    Planner(c, ["work", "account_security"]).plan("x", validate_plan)
+    system = post.requests[0]["body"]["messages"][0]["content"]
+    assert '"category" (one of: account_security, work)' in system
+    assert "{categories}" not in system and "bank" not in system.split("Guidelines")[0]
+
+
 def test_planner_retries_once_with_the_error():
     bad = {"steps": [{"act": {"send_email": {"to": "nobody", "body": {"lit": "x"}}}}]}
     c, post = client(plan_answer(bad), plan_answer(GOOD_PLAN))

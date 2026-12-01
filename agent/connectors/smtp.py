@@ -18,6 +18,21 @@ class RecipientNotAllowed(RuntimeError):
     pass
 
 
+def build_message(sender: str, to: tuple[str, ...], subject: str, body: str,
+                  in_reply_to: str | None = None) -> EmailMessage:
+    """A plain-text email. With in_reply_to (a Message-ID), mail clients put it
+    in the same thread as the email it answers."""
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["To"] = ", ".join(to)
+    msg["Subject"] = subject or "(no subject)"
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = in_reply_to
+    msg.set_content(body)
+    return msg
+
+
 @dataclass
 class SmtpConfig:
     host: str
@@ -39,22 +54,19 @@ class SmtpOutbox:
             raise ValueError("smtp.allow_only must list at least one address")
         self._allowed = {a.strip().lower() for a in self.cfg.allow_only}
 
-    def send_email(self, to: tuple[str, ...], subject: str, body: str) -> None:
+    def send_email(self, to: tuple[str, ...], subject: str, body: str, in_reply_to: str | None = None) -> None:
         bad = [t for t in to if t.strip().lower() not in self._allowed]
         if bad:
             raise RecipientNotAllowed(f"not on smtp.allow_only: {', '.join(bad)}")
         password = os.environ.get(self.cfg.password_env)
         if not password:
             raise RuntimeError(f"set the {self.cfg.password_env} environment variable")
-        msg = EmailMessage()
-        msg["From"] = self.cfg.sender
-        msg["To"] = ", ".join(to)
-        msg["Subject"] = subject or "(no subject)"
-        msg.set_content(body)
+        msg = build_message(self.cfg.sender, to, subject, body, in_reply_to)
         with self.connect(self.cfg.host, self.cfg.port) as smtp:
             smtp.login(self.cfg.user, password)
             smtp.send_message(msg)
-        self.sent.append({"action": "send_email", "to": to, "subject": subject, "body": body})
+        self.sent.append({"action": "send_email", "to": to, "subject": subject, "body": body,
+                          "in_reply_to": in_reply_to})
 
     def write_app(self, app: str, data: str) -> None:
         # No apps exist yet; record so the run summary shows it.

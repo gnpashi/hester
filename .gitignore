@@ -5,3 +5,4 @@ config.imap.yaml
 *.local.yaml
 .env
 flows.jsonl
+state.sqlite

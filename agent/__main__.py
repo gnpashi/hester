@@ -3,6 +3,9 @@
     python -m agent run "Answer this morning's emails"
     python -m agent run "..." --config config.imap.yaml
     python -m agent run --plan-file plan.json        # skip the planner
+    python -m agent run "..." --again                 # ask again about what was rejected before
+    python -m agent watch "Answer new emails" --every 15   # run by itself every 15 minutes
+    python -m agent bot                               # send requests from Telegram
     python -m agent plan "..."                        # only show the plan
     python -m agent rules list                        # rules, plus cleanup suggestions
     python -m agent rules rm <id>
@@ -12,7 +15,9 @@
     python -m agent telegram setup | telegram test    # approvals on Telegram
 
 The config says where mail comes from (the test corpus or an IMAP mailbox)
-and where it goes (recorded only, or SMTP behind an allowlist). Models are
+and where it goes (recorded only, drafts in the mailbox, or SMTP behind an
+allowlist). A local SQLite file remembers which emails earlier runs saw and
+what they sent or had rejected, so nothing is answered or asked twice. Models are
 called through OpenRouter. Passwords and the OpenRouter key come from
 environment variables, never from the config file.
 """
@@ -22,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -33,6 +39,7 @@ from .approvals.telegram import TelegramApprover, find_chat_ids, http_call, toke
 from .categories import load_categories
 from .connectors.eml import load_folder
 from .connectors.imap import ImapConfig, fetch_items
+from .connectors.drafts import DraftsConfig, DraftsOutbox
 from .connectors.smtp import SmtpConfig, SmtpOutbox
 from .interpreter import ALWAYS, ONCE, REJECT, ApprovalRequest, Interpreter, RecordingOutbox, RejectAll, validate_plan
 from .models import Drafter, ModelConfig, OpenRouterClient, Planner, Reader
@@ -40,6 +47,7 @@ from .labels import Label, Origin
 from .router import UNCATEGORIZED, RuleError, make_always_rule
 from .rules_file import append_rule, auto_file, load_policy, merge_rules, merge_suggestions, remove_rule
 from .upkeep import always_suggestions, stale_rules
+from .state import State
 from .store import MemoryStore
 
 
@@ -104,7 +112,7 @@ def finish_run(cfg: dict, *, policy_before, result, request: str, plan: dict, no
     return [r.id for r in added]
 
 
-def build(cfg: dict, *, interactive: bool):
+def build(cfg: dict, *, interactive: bool, seen_ids: set[str] | None = None):
     base: Path = cfg["_base"]
     policy = load_policy(rules_path(cfg))
     categories = load_categories(base / cfg.get("categories", "categories.yaml"))
@@ -112,34 +120,75 @@ def build(cfg: dict, *, interactive: bool):
 
     src = cfg.get("source", {})
     if src.get("type") == "imap":
-        items, seen = fetch_items(ImapConfig(**{k: v for k, v in src.items() if k != "type"}), categories, now=now)
+        items, read = fetch_items(ImapConfig(**{k: v for k, v in src.items() if k != "type"}), categories, now=now)
     elif src.get("type") == "eml":
         items = load_folder(base / src["path"], authserv_id=src["authserv_id"], categories=categories)
-        seen = set()
+        read = set()
     else:
         raise SystemExit("config: source.type must be 'eml' or 'imap'")
 
     out = cfg.get("outbox", {"type": "record"})
+    fields = {k: v for k, v in out.items() if k != "type"}
     if out.get("type") == "smtp":
-        outbox = SmtpOutbox(SmtpConfig(**{k: v for k, v in out.items() if k != "type"}))
+        outbox = SmtpOutbox(SmtpConfig(**fields))
+    elif out.get("type") == "drafts":
+        outbox = DraftsOutbox(DraftsConfig(**fields))
     elif out.get("type") == "record":
         outbox = RecordingOutbox()
     else:
-        raise SystemExit("config: outbox.type must be 'record' or 'smtp'")
+        raise SystemExit("config: outbox.type must be 'record', 'drafts' or 'smtp'")
 
     model_cfg = ModelConfig(**cfg.get("models", {}))
-    return policy, MemoryStore(items, read_ids=seen), outbox, model_cfg, now
+    return policy, MemoryStore(items, read_ids=read, seen_ids=seen_ids or set()), outbox, model_cfg, now
+
+
+def open_state(cfg: dict) -> State:
+    return State(cfg["_base"] / cfg.get("state", "state.sqlite"))
+
+
+def make_plan(cfg: dict, request: str, client) -> dict:
+    categories = load_categories(cfg["_base"] / cfg.get("categories", "categories.yaml"))
+    return Planner(client, categories.names()).plan(request, validate_plan)
+
+
+def run_once(cfg: dict, request: str, plan: dict, *, approver, reader=None, drafter=None, again: bool = False):
+    """One run: fetch, run the plan, remember what happened, log it.
+    Returns (result, outbox, ids of rules added by "approve always")."""
+    state = open_state(cfg)
+    try:
+        if again:
+            state.forget_rejections()
+        policy, store, outbox, model_cfg, now = build(cfg, interactive=False, seen_ids=state.seen_ids())
+        if reader is None or drafter is None:
+            client = OpenRouterClient(model_cfg)
+            reader, drafter = reader or Reader(client), drafter or Drafter(client)
+        result = Interpreter(policy=policy, store=store, reader=reader, drafter=drafter, outbox=outbox,
+                             approver=approver, now=now, memory=state).run(plan)
+        if hasattr(approver, "finish"):
+            approver.finish()
+        state.finish_items(result.fetched, result.failed, now)
+        added = finish_run(cfg, policy_before=policy, result=result, request=request, plan=plan)
+        return result, outbox, added
+    finally:
+        state.close()
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agent")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("run", "plan"):
+    for name in ("run", "plan", "watch"):
         p = sub.add_parser(name)
         p.add_argument("request", nargs="?", default="")
         p.add_argument("--config", default="config.yaml")
         p.add_argument("--plan-file")
         p.add_argument("--reject-asks", action="store_true", help="answer every approval with reject")
+        p.add_argument("--again", action="store_true", help="ask again about things rejected in earlier runs")
+    watch = sub.choices["watch"]
+    watch.add_argument("--every", type=float, default=15, help="minutes between runs")
+    watch.add_argument("--runs", type=int, default=0, help="stop after this many runs (0 = never)")
+    bot = sub.add_parser("bot", help="take requests from the owner on Telegram")
+    bot.add_argument("--config", default="config.yaml")
+    bot.add_argument("--requests", type=int, default=0, help="stop after this many requests (0 = never)")
     rules = sub.add_parser("rules", help="list, remove, add or merge rules")
     rules.add_argument("action", choices=["list", "rm", "allow", "merge"])
     rules.add_argument("args", nargs="*", help="rm: <id>; allow: <action> <destination>; merge: <id> <id> ...")
@@ -167,37 +216,30 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     dotenv.load(cfg["_base"] / ".env")  # keys stay out of the config and out of git
-    interactive = sys.stdin.isatty() and not args.reject_asks
-    policy, store, outbox, model_cfg, now = build(cfg, interactive=interactive)
+    if args.cmd == "bot":
+        return bot_command(cfg, max_requests=args.requests)
 
-    client = None
     if args.plan_file:
         plan = json.loads(Path(args.plan_file).read_text(encoding="utf-8"))
         validate_plan(plan)
     else:
         if not args.request:
             raise SystemExit("give a request, or --plan-file")
-        client = OpenRouterClient(model_cfg)
-        categories = load_categories(cfg["_base"] / cfg.get("categories", "categories.yaml"))
-        plan = Planner(client, categories.names()).plan(args.request, validate_plan)
+        plan = make_plan(cfg, args.request, OpenRouterClient(ModelConfig(**cfg.get("models", {}))))
 
     print("plan:")
     print(json.dumps(plan, ensure_ascii=False, indent=2))
     if args.cmd == "plan":
         return 0
 
-    client = client or OpenRouterClient(model_cfg)
+    interactive = sys.stdin.isatty() and not args.reject_asks
     approver = make_approver(cfg, interactive=interactive, reject_all=args.reject_asks)
-    result = Interpreter(
-        policy=policy, store=store, reader=Reader(client),
-        drafter=Drafter(client), outbox=outbox,
-        approver=approver, now=now,
-    ).run(plan)
-    if hasattr(approver, "finish"):
-        approver.finish()
+    if args.cmd == "watch":
+        return watch_command(cfg, args.request, plan, approver=approver, every_minutes=args.every,
+                             runs=args.runs, again=args.again)
 
-    added = finish_run(cfg, policy_before=policy, result=result, request=args.request, plan=plan)
-    print_summary(result, outbox)
+    result, outbox, added = run_once(cfg, args.request, plan, approver=approver, again=args.again)
+    print("\n".join(summary_lines(result, outbox, full=True)))
     for rule_id in added:
         print(f"\nrule saved to {auto_file(rules_path(cfg)).name}: {rule_id}  "
               f"(remove with: python -m agent rules rm {rule_id})")
@@ -207,6 +249,79 @@ def main(argv: list[str] | None = None) -> int:
         for n in notes:
             print(f"  {n}")
     return 0
+
+
+sleep = time.sleep  # replaced in tests
+
+
+def watch_command(cfg: dict, request: str, plan: dict, *, approver, every_minutes: float, runs: int = 0,
+                  again: bool = False, reader=None, drafter=None) -> int:
+    """Run the same plan again and again. The plan is made once: the planner
+    sees only the request, so it would make the same plan every time. Use
+    "new" emails in the request so each run handles only mail that arrived
+    since the last one; the state file makes sure nothing is answered twice."""
+    if every_minutes < 1:
+        raise SystemExit("--every must be at least 1 minute")
+    n = 0
+    while True:
+        n += 1
+        stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
+        try:
+            result, outbox, added = run_once(cfg, request, plan, approver=approver, reader=reader,
+                                             drafter=drafter, again=again and n == 1)
+            print(f"[{stamp}] " + summary_lines(result, outbox)[0])
+            for rule_id in added:
+                print(f"  rule saved: {rule_id}")
+        except Exception as e:  # a network error must not stop the watch; try again next time
+            print(f"[{stamp}] run failed: {type(e).__name__}: {e}", file=sys.stderr)
+        if runs and n >= runs:
+            return 0
+        sleep(every_minutes * 60)
+
+
+BOT_HELP = ("כתוב לי בקשה על המייל שלך, למשל:\n"
+            "• מה הגיע היום?\n"
+            "• תענה למיילים החדשים\n"
+            "• מה קוד האבטחה מפייסבוק?\n"
+            "על כל דבר שהכללים לא מתירים, אשאל אותך כאן לפני שהוא יוצא.")
+
+
+def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=None, reader=None, drafter=None) -> int:
+    """Take requests from the owner on Telegram. Only the owner's own typed
+    messages count (not other people, not forwarded messages). Each request is
+    planned and run like `run`, and the summary comes back to the chat.
+
+    Privacy: summaries and reports are sent to Telegram, so mail content the
+    owner asks about passes through Telegram's servers."""
+    if approver is None:
+        approvals = cfg.get("approvals", {})
+        if approvals.get("type") != "telegram":
+            raise SystemExit("config: the bot needs approvals.type: telegram (run: python -m agent telegram setup)")
+        approver = make_approver(cfg, interactive=False, reject_all=False)
+    approver.listen_messages = True
+    if plan_for is None:
+        client = OpenRouterClient(ModelConfig(**cfg.get("models", {})))
+        plan_for = lambda request: make_plan(cfg, request, client)  # noqa: E731
+    handled = 0
+    while True:
+        updates, approver.inbox = approver.inbox, []
+        updates = updates or approver.poll(25)
+        for text in approver.owner_requests(updates):
+            if text.startswith("/"):
+                approver.say(BOT_HELP)
+                continue
+            approver.say("עובד על זה…")
+            try:
+                plan = plan_for(text)
+                result, outbox, added = run_once(cfg, text, plan, approver=approver, reader=reader, drafter=drafter)
+                lines = summary_lines(result, outbox, full=True)
+                lines += [f"נשמר כלל: {r}" for r in added]
+                approver.say("\n".join(lines))
+            except Exception as e:
+                approver.say(f"נכשל: {type(e).__name__}: {e}")
+            handled += 1
+            if max_requests and handled >= max_requests:
+                return 0
 
 
 def make_approver(cfg: dict, *, interactive: bool, reject_all: bool):
@@ -306,31 +421,46 @@ def rules_command(cfg: dict, action: str, args: list[str], categories: list[str]
         return 2
 
 
-def print_summary(result, outbox) -> None:
+def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
+    """The run summary. The first line is the counts; `full` adds the details,
+    reports and the text of what was sent."""
     acts = result.acts()
+    drafts = getattr(outbox, "kind", "") == "draft"
+    sent_word = "drafted" if drafts else "sent"
     sent = [e for e in acts if e.get("sent")]
     blocked = [e for e in acts if e["verdict"] == "deny"]
     waiting = [e for e in acts if e.get("approval") == REJECT]
     failed = [e for e in acts if e.get("sent") is False]
-    print(f"\nsent {len(sent)} · blocked {len(blocked)} · not approved {len(waiting)} · failed {len(failed)}")
-    for title, group in (("sent", sent), ("blocked", blocked), ("not approved", waiting), ("failed", failed)):
+    repeats = [e for e in acts if e["verdict"] == "repeat"]
+    skipped = [e for e in result.events if e["type"] == "model_error"]
+    lines = [f"{sent_word} {len(sent)} · blocked {len(blocked)} · not approved {len(waiting)} · "
+             f"failed {len(failed)} · done before {len(repeats)} · skipped {len(skipped)}"]
+    if not full:
+        return lines
+    for title, group in ((sent_word, sent), ("blocked", blocked), ("not approved", waiting), ("failed", failed)):
         for e in group:
             extra = e.get("error") or e.get("reason") or ", ".join(e.get("rule_ids", []))
-            print(f"  {title:13} {e['action']} -> {', '.join(e['targets'])}   {extra}")
-    skipped = [e for e in result.events if e["type"] == "model_error"]
+            lines.append(f"  {title:13} {e['action']} -> {', '.join(e['targets'])}   {extra}")
+    if drafts and sent:
+        lines.append("  the drafts are in your mailbox: read them and press Send yourself")
     if skipped:
-        print(f"\nskipped {len(skipped)} (the model failed on them; read these yourself):")
+        lines.append(f"\nskipped {len(skipped)} (the model failed on them; read these yourself):")
         for e in skipped:
             who = f"{e['sender']}  {e['email_id']}" if "email_id" in e else "(not an email)"
-            print(f"  {who}   {e['error'][:200]}")
+            lines.append(f"  {who}   {e['error'][:200]}")
     for e in result.events:
         if e["type"] == "aborted":
-            print(f"  aborted: {e['reason']}")
+            lines.append(f"  aborted: {e['reason']}")
     for r in result.reports:
-        print("\nreport:" + unverified_note(r["label"]) + "\n" + r["text"])
+        lines.append("\nreport:" + unverified_note(r["label"]) + "\n" + r["text"])
     for m in getattr(outbox, "sent", []):
         if m["action"] == "send_email":
-            print(f"\n=== to {', '.join(m['to'])} ===\n{m['body']}")
+            lines.append(f"\n=== {'draft ' if m.get('draft') else ''}to {', '.join(m['to'])} ===\n{m['body']}")
+    return lines
+
+
+def print_summary(result, outbox) -> None:
+    print("\n" + "\n".join(summary_lines(result, outbox, full=True)))
 
 
 def unverified_note(label: dict) -> str:

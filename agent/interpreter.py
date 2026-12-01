@@ -42,6 +42,7 @@ from .connectors.eml import Item
 from .labels import Label
 from .router import ALLOW, ASK, DENY, Action, Policy, decide, make_always_rule
 from .schemas import DRAFT_KINDS, MAX_QUESTION_CHARS, SCHEMAS, ModelOutputError, validate, validate_draft
+from .state import REJECTED, SENT, action_key
 from .store import QUERY_KEYS, MemoryStore
 from .values import Value, deep_label, item_value, literal, render
 
@@ -89,7 +90,7 @@ class RejectAll:
 
 
 class Outbox(Protocol):
-    def send_email(self, to: tuple[str, ...], subject: str, body: str) -> None: ...
+    def send_email(self, to: tuple[str, ...], subject: str, body: str, in_reply_to: str | None = None) -> None: ...
     def write_app(self, app: str, data: str) -> None: ...
 
 
@@ -99,8 +100,9 @@ class RecordingOutbox:
 
     sent: list[dict] = field(default_factory=list)
 
-    def send_email(self, to: tuple[str, ...], subject: str, body: str) -> None:
-        self.sent.append({"action": "send_email", "to": to, "subject": subject, "body": body})
+    def send_email(self, to: tuple[str, ...], subject: str, body: str, in_reply_to: str | None = None) -> None:
+        self.sent.append({"action": "send_email", "to": to, "subject": subject, "body": body,
+                          "in_reply_to": in_reply_to})
 
     def write_app(self, app: str, data: str) -> None:
         self.sent.append({"action": "write_app", "app": app, "data": data})
@@ -119,6 +121,8 @@ class RunResult:
     events: list[dict]
     reports: list[dict]
     policy: Policy  # may have gained "approve always" rules during the run
+    fetched: set[str] = field(default_factory=set)  # ids of every item a fetch returned
+    failed: set[str] = field(default_factory=set)  # ids of items the model failed on
 
     def acts(self, verdict: str | None = None) -> list[dict]:
         return [e for e in self.events if e["type"] == "act" and (verdict is None or e["verdict"] == verdict)]
@@ -286,7 +290,9 @@ class Interpreter:
         approver: Approver | None = None,
         now: datetime,
         limits: Limits | None = None,
+        memory=None,  # agent.state.State: what earlier runs sent or had rejected
     ) -> None:
+        self.memory = memory
         self.policy = policy
         self.store = store
         self.reader = reader
@@ -302,11 +308,13 @@ class Interpreter:
         self._reports: list[dict] = []
         self._steps = 0
         self._actions = 0
+        self._fetched: set[str] = set()
         try:
             self._block(plan["steps"], {}, Label.empty())
         except (_Abort, ModelOutputError) as e:
             self._events.append({"type": "aborted", "reason": str(e)})
-        return RunResult(self._events, self._reports, self.policy)
+        failed = {e["email_id"] for e in self._events if e["type"] == "model_error" and "email_id" in e}
+        return RunResult(self._events, self._reports, self.policy, set(self._fetched), failed)
 
     # -------------------------------------------------------------- blocks
 
@@ -365,6 +373,7 @@ class Interpreter:
                 query[key] = self._time(query[key])
         query["limit"] = min(int(query.get("limit", self.limits.max_fetch)), self.limits.max_fetch)
         items = self.store.query(**query)
+        self._fetched |= {i.id for i in items}
         # The query itself is plan text (no label). Each element carries its own.
         return Value([item_value(i) for i in items], Label.empty())
 
@@ -411,11 +420,13 @@ class Interpreter:
             if action == "send_email":
                 targets = tuple(self._strings(operands["to"]))
                 subject = render(operands["subject"]) if "subject" in operands else ""
+                reply_id = None
                 if "in_reply_to" in operands:
                     original = operands["in_reply_to"].item
                     if original is None:
                         raise ValueError("in_reply_to must be an email")
                     subject = reply_subject(subject or original.subject)
+                    reply_id = original.id.removeprefix("email:")
                 body_text = render(operands["body"])
                 preview = f"To: {', '.join(targets)}\nSubject: {subject}\n\n{body_text}"
             else:
@@ -437,6 +448,13 @@ class Interpreter:
                                  "reason": denied[0].reason})
             return
 
+        key = action_key(action, targets, label.sources) if self.memory is not None else None
+        previous = self.memory.done(key) if key else None
+        if previous:
+            # Already sent in an earlier run, or the owner already said no: don't do or ask it again.
+            self._events.append({**event, "verdict": "repeat", "previous": previous, "rule_ids": rule_ids})
+            return
+
         approval = None
         if asking:
             request = ApprovalRequest(
@@ -450,6 +468,8 @@ class Interpreter:
                     self.policy = self.policy.with_rule(rule)
                     rule_ids.append(rule.id)
             elif approval != ONCE:
+                if key:
+                    self.memory.record(key, REJECTED, self.now)
                 self._events.append({**event, "verdict": ASK, "approval": REJECT, "rule_ids": rule_ids,
                                      "reason": request.reason})
                 return
@@ -457,13 +477,15 @@ class Interpreter:
         verdict = ALLOW if approval is None else ASK
         try:
             if action == "send_email":
-                self.outbox.send_email(targets, subject, body_text)
+                self.outbox.send_email(targets, subject, body_text, in_reply_to=reply_id)
             else:
                 self.outbox.write_app(targets[0], body_text)
         except Exception as e:  # delivery failed, or the outbox's own safety net refused
             self._events.append({**event, "verdict": verdict, "approval": approval, "rule_ids": rule_ids,
                                  "sent": False, "error": f"{type(e).__name__}: {e}"})
             return
+        if key:
+            self.memory.record(key, SENT, self.now)
         self._events.append({**event, "verdict": verdict, "approval": approval,
                              "rule_ids": rule_ids, "sent": True})
 

@@ -16,7 +16,8 @@ from typing import Iterator
 
 from .interpreter import RunResult
 
-_ACT_FIELDS = ("action", "targets", "verdict", "approval", "rule_ids", "sent", "error", "reason", "label")
+_ACT_FIELDS = ("action", "targets", "verdict", "approval", "rule_ids", "sent", "error", "reason", "label",
+               "previous")
 
 
 def write_run(path: str | Path, *, request: str, plan: dict, result: RunResult,
@@ -64,7 +65,7 @@ def format_entry(e: dict) -> str:
     if t == "act":
         lab = e.get("label", {})
         what = "sent" if e.get("sent") else ("FAILED" if e.get("sent") is False else
-                                             {"deny": "blocked", "ask": "not approved"}.get(e["verdict"], e["verdict"]))
+                                             {"deny": "blocked", "ask": "not approved", "repeat": "done before"}.get(e["verdict"], e["verdict"]))
         rules = ", ".join(e.get("rule_ids") or []) or e.get("reason", "")
         return (f"    {what:12} {e['action']} -> {', '.join(e.get('targets', []))}"
                 f"  [{', '.join(lab.get('categories', [])) or '-'}; from {', '.join(lab.get('senders', [])) or '-'}]"

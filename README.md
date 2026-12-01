@@ -64,6 +64,22 @@ On a real mailbox: copy `config.imap.example.yaml` to `config.imap.yaml`, use a
 anything else, whatever the rules say), and run with
 `--config config.imap.yaml`. IMAP access is read-only.
 
+## Running by itself
+
+```
+python -m agent watch "Answer new emails" --every 15 --config config.imap.yaml
+python -m agent bot --config config.imap.yaml       # send requests from Telegram
+```
+
+- **Drafts first.** With `outbox: {type: drafts}` (the default in
+  `config.imap.example.yaml`), replies are saved as drafts in the same thread
+  and you press Send yourself. Routing applies to drafts exactly as to sending.
+- **Nothing twice.** `state.sqlite` remembers which emails earlier runs saw and
+  what they sent or you rejected (ids only, never content). A reply is never
+  sent twice, and a rejected question is not asked again (`--again` re-asks).
+- **The bot** answers only messages you type yourself: not other people, not
+  forwarded messages. Approval questions come in the same chat.
+
 ## Rules
 
 `rules/` is the routing map, split by topic (`general.yaml`, `finance.yaml`,
@@ -128,7 +144,9 @@ Only your chat can answer. No answer within the timeout counts as reject.
   the data); set `zdr: true` for zero-data-retention endpoints only. If that
   is not acceptable for your mail, don't use a hosted model.
 - The flow log (`flows.jsonl`) stores destinations, labels and rule ids, not
-  message bodies.
+  message bodies. `state.sqlite` stores email ids only.
+- With Telegram, approval previews, summaries and bot answers pass through
+  Telegram's servers.
 - Nothing is sent to the project's authors.
 
 ## What it does not protect against

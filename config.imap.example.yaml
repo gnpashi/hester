@@ -15,17 +15,30 @@ source:
   mailbox: INBOX
   days: 2
 
+# Safest start: replies are saved as drafts in the mailbox and you press Send
+# yourself. Nothing leaves without that click.
 outbox:
-  type: smtp
-  host: smtp.gmail.com
-  port: 465
+  type: drafts
+  host: imap.gmail.com
   user: my-agent-test@gmail.com
-  password_env: AGENT_SMTP_PASSWORD
+  password_env: AGENT_IMAP_PASSWORD
   sender: my-agent-test@gmail.com
-  allow_only:                   # hard safety net: nothing is ever sent anywhere else
-    - me@example.com
+  mailbox: "[Gmail]/Drafts"     # other providers: usually "Drafts"
+
+# To send directly instead (only to addresses on allow_only), replace the
+# outbox above with:
+# outbox:
+#   type: smtp
+#   host: smtp.gmail.com
+#   port: 465
+#   user: my-agent-test@gmail.com
+#   password_env: AGENT_SMTP_PASSWORD
+#   sender: my-agent-test@gmail.com
+#   allow_only:                 # hard safety net: nothing is ever sent anywhere else
+#     - me@example.com
 
 rules: rules
+state: state.sqlite             # what earlier runs saw, sent and had rejected (git-ignored)
 categories: categories.yaml     # add the domains/addresses you send test mail from
 
 models:

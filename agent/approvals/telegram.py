@@ -75,7 +75,46 @@ class TelegramApprover:
     clock: Callable[[], float] = time.monotonic
     asked_at: deque = field(default_factory=deque)
     skipped: list[ApprovalRequest] = field(default_factory=list)
+    # Bot mode also listens for messages. Messages that arrive while waiting
+    # for a button press are kept here for the bot, not dropped.
+    listen_messages: bool = False
+    inbox: list[dict] = field(default_factory=list)
     _offset: int | None = None
+
+    def poll(self, timeout: int) -> list[dict]:
+        """One getUpdates call; acknowledges what it returns."""
+        params: dict[str, Any] = {
+            "timeout": timeout,
+            "allowed_updates": ["callback_query", "message"] if self.listen_messages else ["callback_query"],
+        }
+        if self._offset is not None:
+            params["offset"] = self._offset
+        updates = self.call("getUpdates", params)
+        for update in updates:
+            self._offset = update["update_id"] + 1
+        return updates
+
+    def owner_requests(self, updates: list[dict]) -> list[str]:
+        """Texts the owner typed to the bot. Anything else is ignored: other
+        people, other chats, and forwarded messages (someone else wrote those)."""
+        out = []
+        for update in updates:
+            msg = update.get("message") or {}
+            if not msg or (msg.get("chat") or {}).get("id") != self.chat_id:
+                continue
+            if self.chat_id > 0 and (msg.get("from") or {}).get("id") != self.chat_id:
+                continue
+            if any(k in msg for k in ("forward_origin", "forward_from", "forward_from_chat", "forward_date")):
+                continue
+            text = (msg.get("text") or "").strip()
+            if text:
+                out.append(text)
+        return out
+
+    def say(self, text: str) -> None:
+        for start in range(0, max(len(text), 1), 4000):  # Telegram's limit is 4096 characters
+            self.call("sendMessage", {"chat_id": self.chat_id, "text": text[start:start + 4000],
+                                      "link_preview_options": {"is_disabled": True}})
 
     # ---------------------------------------------------------------- asking
 
@@ -113,16 +152,11 @@ class TelegramApprover:
 
     def _wait(self, qid: str, deadline: float) -> str | None:
         while self.clock() < deadline:
-            params: dict[str, Any] = {
-                "timeout": max(1, min(POLL_SECONDS, int(deadline - self.clock()))),
-                "allowed_updates": ["callback_query"],
-            }
-            if self._offset is not None:
-                params["offset"] = self._offset
-            for update in self.call("getUpdates", params):
-                self._offset = update["update_id"] + 1
+            for update in self.poll(max(1, min(POLL_SECONDS, int(deadline - self.clock())))):
                 cq = update.get("callback_query")
                 if not cq:
+                    if self.listen_messages and update.get("message"):
+                        self.inbox.append(update)
                     continue
                 if not self._from_owner(cq):
                     continue  # someone else pressed a button: ignore

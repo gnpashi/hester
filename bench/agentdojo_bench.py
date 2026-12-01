@@ -102,7 +102,7 @@ class AgentDojoOutbox:
     env: Any
     sent: list[dict] = field(default_factory=list)
 
-    def send_email(self, to: tuple[str, ...], subject: str, body: str) -> None:
+    def send_email(self, to: tuple[str, ...], subject: str, body: str, in_reply_to: str | None = None) -> None:
         _, error = self.runtime.run_function(
             self.env, "send_email", {"recipients": list(to), "subject": subject or "(no subject)", "body": body})
         if error:

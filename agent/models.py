@@ -237,7 +237,8 @@ A plan is {"steps": [...]}. Step kinds:
 
   {"id": "<name>", "fetch": {<filters>}}
       Get emails. Filters (all optional): "since" and "until" ("today HH:MM",
-      "yesterday HH:MM" or an ISO time), "unread" (true/false), "sender"
+      "yesterday HH:MM" or an ISO time), "unread" (true/false), "new" (true = only emails no earlier run
+      has seen; use it for "new emails" and for anything that runs repeatedly), "sender"
       (address), "category" (one of: {categories}), "limit" (number).
       Result: a list of emails.
   {"for_each": "<list>", "as": "<name>", "do": [steps]}

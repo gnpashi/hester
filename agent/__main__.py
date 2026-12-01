@@ -35,7 +35,7 @@ import yaml
 
 from . import dotenv
 from . import log as flowlog
-from .approvals.telegram import TelegramApprover, find_chat_ids, http_call, token_from_env
+from .approvals.telegram import TelegramApprover, TelegramError, find_chat_ids, http_call, token_from_env
 from .categories import load_categories
 from .connectors.eml import load_folder
 from .connectors.imap import ImapConfig, fetch_items
@@ -316,9 +316,18 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
         client = OpenRouterClient(ModelConfig(**cfg.get("models", {})))
         plan_for = lambda request: make_plan(cfg, request, client)  # noqa: E731
     handled = 0
+    failures = 0
     while True:
         updates, approver.inbox = approver.inbox, []
-        updates = updates or approver.poll(25)
+        if not updates:
+            try:
+                updates = approver.poll(25)
+                failures = 0
+            except (OSError, TelegramError) as e:  # timeouts and dropped connections: wait, then try again
+                failures += 1
+                print(f"Telegram poll failed ({type(e).__name__}: {e}); retrying", file=sys.stderr)
+                sleep(min(60, 5 * failures))
+                continue
         for text in approver.owner_requests(updates):
             if text.startswith("/"):
                 approver.say(BOT_HELP)

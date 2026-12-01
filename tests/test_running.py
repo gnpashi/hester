@@ -277,3 +277,20 @@ def test_messages_during_an_approval_are_kept_for_the_bot():
     req = ApprovalRequest("send_email", (DANA,), Label.of(Origin("email:1", DANA, True)), "why", "hi")
     assert approver.ask(req) == ONCE
     assert approver.owner_requests(approver.inbox) == ["next request"]
+
+
+def test_bot_survives_a_telegram_timeout(cfg, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "sleep", lambda s: None)
+
+    class Flaky(ChatBot):
+        def __call__(self, method, params):
+            if method == "getUpdates" and not getattr(self, "failed", False):
+                self.failed = True
+                raise TimeoutError("The read operation timed out")
+            return super().__call__(method, params)
+
+    api = Flaky([message("/start"), message("answer dana")])
+    bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
+                plan_for=lambda t: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
+    assert "timed out" in capsys.readouterr().err
+    assert "Hester" in api.said[0] and api.said[-1].startswith("sent ")

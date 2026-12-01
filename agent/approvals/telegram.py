@@ -16,6 +16,7 @@ Security notes:
 from __future__ import annotations
 
 import json
+import threading
 import os
 import secrets
 import time
@@ -78,6 +79,7 @@ class TelegramApprover:
     # Bot mode also listens for messages. Messages that arrive while waiting
     # for a button press are kept here for the bot, not dropped.
     listen_messages: bool = False
+    asking: bool = False  # a question is on the screen: "typing..." pauses meanwhile
     inbox: list[dict] = field(default_factory=list)
     _offset: int | None = None
 
@@ -118,7 +120,20 @@ class TelegramApprover:
 
     # ---------------------------------------------------------------- asking
 
+    def typing(self, every: float = 4.0) -> "_Typing":
+        """`with approver.typing():` shows "typing..." in the chat until the
+        block ends (Telegram hides it after ~5 s, so it is sent again every 4 s).
+        It pauses while an approval question waits for an answer."""
+        return _Typing(self, every)
+
     def ask(self, request: ApprovalRequest) -> str:
+        self.asking = True
+        try:
+            return self._ask(request)
+        finally:
+            self.asking = False
+
+    def _ask(self, request: ApprovalRequest) -> str:
         now = self.clock()
         while self.asked_at and now - self.asked_at[0] > 3600:
             self.asked_at.popleft()
@@ -226,3 +241,28 @@ def find_chat_ids(call: Callable[[str, dict], Any]) -> list[tuple[int, str]]:
             name = chat.get("username") or chat.get("first_name") or chat.get("title") or ""
             seen[chat["id"]] = name
     return list(seen.items())
+
+
+class _Typing:
+    def __init__(self, approver: TelegramApprover, every: float):
+        self.approver, self.every = approver, every
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="telegram-typing")
+
+    def _loop(self) -> None:
+        while True:
+            if not self.approver.asking:
+                try:
+                    self.approver.call("sendChatAction", {"chat_id": self.approver.chat_id, "action": "typing"})
+                except Exception:
+                    pass  # only a nicety: never let it break a run
+            if self._stop.wait(self.every):
+                return
+
+    def __enter__(self) -> "_Typing":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._stop.set()
+        self._thread.join(2)

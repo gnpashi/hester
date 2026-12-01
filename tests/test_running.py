@@ -245,7 +245,7 @@ def test_bot_runs_only_the_owners_own_requests(cfg):
                 reader=ManifestReader(), drafter=LeakyDrafter())
     assert planned == ["answer dana"]
     assert "כתוב לי בקשה" in api.said[0]  # /start got the help text
-    assert api.said[1] == "עובד על זה…" and api.said[2].startswith("sent ")
+    assert api.said[1].startswith("sent ")  # no "working on it" message: "typing..." instead
 
 
 def test_bot_reports_failures_instead_of_dying(cfg):
@@ -373,3 +373,37 @@ def test_telegram_setup_saves_the_only_chat_id(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "http_call", lambda token: fake_call)
     assert m.main(["telegram", "setup", "--config", str(tmp_path / "d" / "config.yaml")]) == 0
     assert load_config(str(tmp_path / "d" / "config.yaml"))["approvals"]["chat_id"] == 4242
+
+
+def test_typing_shows_while_working_and_pauses_for_a_question():
+    import time as _time
+
+    calls = []
+    approver = TelegramApprover(call=lambda m, p: calls.append(m) or True, chat_id=OWNER)
+    with approver.typing(every=0.01):
+        _time.sleep(0.05)
+        approver.asking = True
+        n = calls.count("sendChatAction")
+        _time.sleep(0.05)
+        assert calls.count("sendChatAction") == n  # nothing while a question waits
+        approver.asking = False
+        _time.sleep(0.05)
+    assert calls.count("sendChatAction") > n
+    after = len(calls)
+    _time.sleep(0.03)
+    assert len(calls) == after  # stopped with the block
+
+
+def test_the_bot_sets_its_command_menu_and_shows_typing(cfg):
+    class Api(ChatBot):
+        methods = []
+
+        def __call__(self, method, params):
+            Api.methods.append(method)
+            return super().__call__(method, params)
+
+    api = Api([message("answer dana")])
+    bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
+                plan_for=lambda t: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
+    assert "setMyCommands" in Api.methods and "sendChatAction" in Api.methods
+    assert len(api.said) == 1 and api.said[0].startswith("sent ")

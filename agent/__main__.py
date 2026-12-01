@@ -389,6 +389,13 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
     if plan_for is None:
         client = OpenRouterClient(ModelConfig(**cfg.get("models", {})))
         plan_for = lambda request: make_plan(cfg, request, client, conversation=conv)  # noqa: E731
+    try:  # the "/" menu in Telegram
+        approver.call("setMyCommands", {"commands": [
+            {"command": "new", "description": "שיחה חדשה"},
+            {"command": "help", "description": "מה אפשר לבקש"},
+        ]})
+    except Exception:
+        pass
     handled = 0
     failures = 0
     while True:
@@ -409,10 +416,11 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
             if kind or text.startswith("/"):
                 approver.say(SMALL_TALK.get(kind) or BOT_HELP)
                 continue
-            approver.say("עובד על זה…")
             try:
-                plan = logged(cfg, text, "planning", lambda: conv.resolve(plan_for(text)))
-                result, outbox, added = run_once(cfg, text, plan, approver=approver, reader=reader, drafter=drafter)
+                with approver.typing():  # "typing..." until the answer, instead of a "working on it" message
+                    plan = logged(cfg, text, "planning", lambda: conv.resolve(plan_for(text)))
+                    result, outbox, added = run_once(cfg, text, plan, approver=approver, reader=reader,
+                                                     drafter=drafter)
                 conv.record(text, result)
                 lines = summary_lines(result, outbox, full=True)
                 lines += [f"נשמר כלל: {r}" for r in added]

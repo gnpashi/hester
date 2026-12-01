@@ -9,7 +9,7 @@ source:
 outbox:
   type: record          # print what would be sent; nothing leaves
 
-rules: rules.yaml
+rules: rules          # a folder: every *.yaml in it is loaded
 categories: categories.yaml
 
 # Where approval questions go. "console" asks in the terminal.

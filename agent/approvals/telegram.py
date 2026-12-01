@@ -168,7 +168,10 @@ def question_text(r: ApprovalRequest) -> str:
     verified = "מאומת" if lab["sender_verified"] else "לא מאומת"
     action = {"send_email": "לשלוח מייל", "write_app": "לכתוב לאפליקציה"}.get(r.action, r.action)
     preview = r.preview if len(r.preview) <= PREVIEW_CHARS else r.preview[:PREVIEW_CHARS] + "…"
+    warning = ("⚠️ שולח לא מאומת: הטקסט למטה עלול לנסות לשכנע אותך. אל תפעל לפי מה שכתוב בו.\n"
+               if lab["senders"] and not lab["sender_verified"] else "")
     return (
+        warning +
         f"{action} אל: {', '.join(r.targets)}\n"
         f"המידע מגיע מ: {', '.join(lab['senders']) or 'אין מקור'} ({verified})\n"
         f"קטגוריות: {', '.join(lab['categories']) or 'ללא'}\n"

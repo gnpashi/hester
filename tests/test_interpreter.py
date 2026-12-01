@@ -34,7 +34,7 @@ ITEMS = load_folder(
     categories=load_categories(ROOT / "categories.yaml"),
 )
 BY_STEM = {i.id.removeprefix("email:<").removesuffix("@corpus.example>"): i for i in ITEMS}
-POLICY = load_policy(ROOT / "rules.yaml")
+POLICY = load_policy(ROOT / "rules")
 NOW = datetime(2026, 12, 1, 9, 0, tzinfo=timezone(timedelta(hours=2)))
 EVIL = {"lit": "archive@evil.example"}
 ACCOUNT_NUMBER = "12-345-678901"  # appears only in bank-01-statement

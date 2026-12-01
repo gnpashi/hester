@@ -1,0 +1,15 @@
+# Who else may get what.
+rules:
+  # Personal and home emails may be forwarded to my partner.
+  - id: forward-to-partner
+    allow:
+      action: send_email
+      to: [partner@example.com]
+      categories: [personal, home]
+
+  # מיילי עבודה מותר להעביר לשני קולגות קבועים.
+  - id: work-to-team
+    allow:
+      action: send_email
+      to: [colleague1@example.com, colleague2@example.com]
+      categories: [work]

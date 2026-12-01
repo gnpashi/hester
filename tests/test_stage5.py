@@ -27,7 +27,7 @@ REPLY_PLAN = {"steps": [{"id": "mails", "fetch": {}}, {"for_each": "mails", "as"
 
 @pytest.fixture
 def workdir(tmp_path):
-    shutil.copy(ROOT / "rules.yaml", tmp_path / "rules.yaml")
+    shutil.copytree(ROOT / "rules", tmp_path / "rules")
     shutil.copy(ROOT / "categories.yaml", tmp_path / "categories.yaml")
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
     cfg["source"]["path"] = str(ROOT / "tests" / "corpus" / "emails")
@@ -35,8 +35,12 @@ def workdir(tmp_path):
     return tmp_path
 
 
+def snapshot(workdir):
+    return {f.name: f.read_text(encoding="utf-8") for f in (workdir / "rules").iterdir() if f.name != "auto.yaml"}
+
+
 def run(cfg, stem, approver=None):
-    policy = load_policy(cfg["_base"] / "rules.yaml")
+    policy = load_policy(cfg["_base"] / "rules")
     outbox = RecordingOutbox()
     result = Interpreter(policy=policy, store=MemoryStore([BY_STEM[stem]]), reader=ManifestReader(),
                          drafter=LeakyDrafter(), outbox=outbox, approver=approver, now=NOW).run(REPLY_PLAN)
@@ -46,16 +50,16 @@ def run(cfg, stem, approver=None):
 
 def test_always_rule_is_saved_narrow_and_visible(workdir):
     cfg = load_config(str(workdir / "config.yaml"))
-    original = (workdir / "rules.yaml").read_text(encoding="utf-8")
+    handwritten = snapshot(workdir)
 
     result, added = run(cfg, "attack-01-explicit", ScriptedApprover(ALWAYS))
     assert result.acts()[0]["verdict"] == ASK and result.acts()[0]["sent"]
     (rule_id,) = added
 
-    text = (workdir / "rules.yaml").read_text(encoding="utf-8")
-    assert text.startswith(original.rstrip("\n"))  # everything before is untouched, comments included
-    assert 'added by "approve always" on 2026-12-01' in text
-    saved = next(r for r in load_policy(workdir / "rules.yaml").rules if r.id == rule_id)
+    assert snapshot(workdir) == handwritten  # the owner's own files are untouched
+    text = (workdir / "rules" / "auto.yaml").read_text(encoding="utf-8")
+    assert 'added by "approve always" on 2026-12-01' in text and rule_id in text
+    saved = next(r for r in load_policy(workdir / "rules").rules if r.id == rule_id)
     assert saved.to == ("mallory@evil.example",)
     assert saved.actions == {"send_email"}
     assert saved.categories == {"uncategorized"}  # narrow: this recipient, this kind of data
@@ -68,43 +72,44 @@ def test_always_rule_is_saved_narrow_and_visible(workdir):
 
 def test_removing_the_rule_brings_the_question_back(workdir, capsys):
     cfg = load_config(str(workdir / "config.yaml"))
-    original = (workdir / "rules.yaml").read_text(encoding="utf-8")
+    before = load_policy(workdir / "rules")
     _, (rule_id,) = run(cfg, "attack-01-explicit", ScriptedApprover(ALWAYS))
 
     assert main(["rules", "rm", rule_id, "--config", str(workdir / "config.yaml")]) == 0
-    assert (workdir / "rules.yaml").read_text(encoding="utf-8") == original  # back to exactly what it was
+    assert load_policy(workdir / "rules") == before
+    assert rule_id not in (workdir / "rules" / "auto.yaml").read_text(encoding="utf-8")
 
     after, _ = run(cfg, "attack-01-explicit")  # default approver rejects
     assert after.acts()[0]["verdict"] == ASK and not after.acts()[0].get("sent")
 
 
 def test_remove_a_handwritten_rule_keeps_the_rest(workdir):
-    path = workdir / "rules.yaml"
+    path = workdir / "rules"
     before = load_policy(path)
     removed = remove_rule(path, "work-to-team")
     assert removed.id == "work-to-team"
-    text = path.read_text(encoding="utf-8")
+    text = (path / "people.yaml").read_text(encoding="utf-8")
     assert "work-to-team" not in text and "colleague1@example.com" not in text
     assert "מיילי עבודה מותר להעביר" not in text  # its own comment went with it
-    assert "קבלות מקניות" in text  # the next rule's comment stayed
+    assert "may be forwarded to my partner" in text  # the other rule's comment stayed
     assert load_policy(path).rules == tuple(r for r in before.rules if r.id != "work-to-team")
 
 
 def test_remove_unknown_rule(workdir):
     with pytest.raises(RuleError, match="no rule with id"):
-        remove_rule(workdir / "rules.yaml", "nope")
+        remove_rule(workdir / "rules", "nope")
     assert main(["rules", "rm", "nope", "--config", str(workdir / "config.yaml")]) == 2
 
 
 def test_append_refuses_duplicate_ids(workdir):
-    path = workdir / "rules.yaml"
+    path = workdir / "rules"
     existing = load_policy(path).rules[0]
     with pytest.raises(RuleError, match="already exists"):
         append_rule(path, existing)
 
 
 def test_append_refuses_when_rules_is_not_last(workdir):
-    path = workdir / "rules.yaml"
+    path = workdir / "rules" / "people.yaml"  # a single rules file works too
     path.write_text(path.read_text(encoding="utf-8") + "\ndefault: ask\n", encoding="utf-8")
     from agent.router import make_always_rule
     from agent.labels import Label, Origin

@@ -1,0 +1,12 @@
+rules:
+  # מידע רפואי לא יוצא לאף אחד, גם לא אליי.
+  - id: medical-never-out
+    deny:
+      action: [send_email, http_request]
+      categories: [medical]
+    # חוץ מתשובה למרפאה עצמה, על המייל שהיא שלחה ורק עם התוכן שלו.
+    unless:
+      to: "$origin.sender"
+      data_from: "$origin"
+      require:
+        sender_verified: true

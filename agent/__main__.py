@@ -4,7 +4,10 @@
     python -m agent run "..." --config config.imap.yaml
     python -m agent run --plan-file plan.json        # skip the planner
     python -m agent plan "..."                        # only show the plan
-    python -m agent rules list | rules rm <id>        # see or remove rules
+    python -m agent rules list                        # rules, plus cleanup suggestions
+    python -m agent rules rm <id>
+    python -m agent rules allow send_email a@b.com --category work   # a narrow allow rule
+    python -m agent rules merge <id> <id> ...         # one rule for several destinations
     python -m agent log --last 20                     # what left, what was blocked
     python -m agent telegram setup | telegram test    # approvals on Telegram
 
@@ -33,8 +36,10 @@ from .connectors.imap import ImapConfig, fetch_items
 from .connectors.smtp import SmtpConfig, SmtpOutbox
 from .interpreter import ALWAYS, ONCE, REJECT, ApprovalRequest, Interpreter, RecordingOutbox, RejectAll, validate_plan
 from .models import Drafter, ModelConfig, OpenRouterClient, Planner, Reader
-from .router import RuleError
-from .rules_file import append_rule, load_policy, remove_rule
+from .labels import Label, Origin
+from .router import UNCATEGORIZED, RuleError, make_always_rule
+from .rules_file import append_rule, auto_file, load_policy, merge_rules, merge_suggestions, remove_rule
+from .upkeep import always_suggestions, stale_rules
 from .store import MemoryStore
 
 
@@ -44,6 +49,9 @@ class ConsoleApprover:
         print(f"{request.action} to {', '.join(request.targets)}")
         print(f"why: {request.reason}")
         lab = request.label.to_dict()
+        warning = unverified_note(lab)
+        if warning:
+            print(warning.strip())
         print(f"data from: {', '.join(lab['senders']) or '(none)'}  "
               f"verified: {lab['sender_verified']}  categories: {', '.join(lab['categories']) or '-'}")
         print(request.preview[:1500])
@@ -59,11 +67,30 @@ def load_config(path: str) -> dict:
 
 
 def rules_path(cfg: dict) -> Path:
-    return cfg["_base"] / cfg.get("rules", "rules.yaml")
+    return cfg["_base"] / cfg.get("rules", "rules")
 
 
 def log_path(cfg: dict) -> Path:
     return cfg["_base"] / cfg.get("log", "flows.jsonl")
+
+
+def config_now(cfg: dict) -> datetime:
+    return datetime.fromisoformat(cfg["now"]) if cfg.get("now") else datetime.now().astimezone()
+
+
+def upkeep_notes(cfg: dict) -> list[str]:
+    """Suggestions for keeping the rules tidy. Nothing changes without the owner."""
+    policy = load_policy(rules_path(cfg))
+    entries = list(flowlog.read(log_path(cfg)))
+    notes = []
+    for rule, last in stale_rules(policy, entries, config_now(cfg).date()):
+        notes.append(f"unused since {last}: {rule.id}   remove: python -m agent rules rm {rule.id}")
+    for s in always_suggestions(policy, entries):
+        notes.append(f"approved {s.times} times: {s.action} -> {s.target}   make permanent: {s.command()}")
+    for ids in merge_suggestions(rules_path(cfg)):
+        notes.append(f"same rule, different destinations: {', '.join(ids)}   "
+                     f"merge: python -m agent rules merge {' '.join(ids)}")
+    return notes
 
 
 def finish_run(cfg: dict, *, policy_before, result, request: str, plan: dict, now=None) -> list[str]:
@@ -81,7 +108,7 @@ def build(cfg: dict, *, interactive: bool):
     base: Path = cfg["_base"]
     policy = load_policy(rules_path(cfg))
     categories = load_categories(base / cfg.get("categories", "categories.yaml"))
-    now = datetime.fromisoformat(cfg["now"]) if cfg.get("now") else datetime.now().astimezone()
+    now = config_now(cfg)
 
     src = cfg.get("source", {})
     if src.get("type") == "imap":
@@ -113,9 +140,10 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--config", default="config.yaml")
         p.add_argument("--plan-file")
         p.add_argument("--reject-asks", action="store_true", help="answer every approval with reject")
-    rules = sub.add_parser("rules", help="list or remove rules")
-    rules.add_argument("action", choices=["list", "rm"])
-    rules.add_argument("rule_id", nargs="?")
+    rules = sub.add_parser("rules", help="list, remove, add or merge rules")
+    rules.add_argument("action", choices=["list", "rm", "allow", "merge"])
+    rules.add_argument("args", nargs="*", help="rm: <id>; allow: <action> <destination>; merge: <id> <id> ...")
+    rules.add_argument("--category", action="append", default=[], help="allow: a category the rule covers")
     rules.add_argument("--config", default="config.yaml")
     logp = sub.add_parser("log", help="show the flow log")
     logp.add_argument("--last", type=int, default=50, help="how many entries to show")
@@ -129,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "telegram":
         return telegram_command(cfg, args.action)
     if args.cmd == "rules":
-        return rules_command(cfg, args.action, args.rule_id)
+        return rules_command(cfg, args.action, args.args, args.category)
     if args.cmd == "log":
         entries = list(flowlog.read(log_path(cfg)))[-args.last:]
         for e in entries:
@@ -171,7 +199,13 @@ def main(argv: list[str] | None = None) -> int:
     added = finish_run(cfg, policy_before=policy, result=result, request=args.request, plan=plan)
     print_summary(result, outbox)
     for rule_id in added:
-        print(f"\nrule saved to {rules_path(cfg).name}: {rule_id}  (remove with: python -m agent rules rm {rule_id})")
+        print(f"\nrule saved to {auto_file(rules_path(cfg)).name}: {rule_id}  "
+              f"(remove with: python -m agent rules rm {rule_id})")
+    notes = upkeep_notes(cfg)
+    if notes:
+        print("\nrule suggestions (nothing changes unless you run the command):")
+        for n in notes:
+            print(f"  {n}")
     return 0
 
 
@@ -224,25 +258,52 @@ def telegram_command(cfg: dict, action: str) -> int:
     return 0
 
 
-def rules_command(cfg: dict, action: str, rule_id: str | None) -> int:
+def rules_command(cfg: dict, action: str, args: list[str], categories: list[str]) -> int:
     path = rules_path(cfg)
-    if action == "list":
-        policy = load_policy(path)
-        print(f"default: {policy.default}")
-        for r in policy.rules:
-            created = f"  (added {r.created})" if r.created else ""
-            print(f"  {r.effect:5} {r.id}{created}")
-        return 0
-    if not rule_id:
-        raise SystemExit("rules rm needs a rule id")
+    log = log_path(cfg)
     try:
-        removed = remove_rule(path, rule_id)
-    except RuleError as e:
+        if action == "list":
+            policy = load_policy(path)
+            print(f"default: {policy.default}")
+            for r in policy.rules:
+                created = f"  (added {r.created})" if r.created else ""
+                print(f"  {r.effect:5} {r.id}{created}")
+            notes = upkeep_notes(cfg)
+            if notes:
+                print("\nsuggestions:")
+                for n in notes:
+                    print(f"  {n}")
+            return 0
+        if action == "rm":
+            if len(args) != 1:
+                raise SystemExit("usage: rules rm <id>")
+            removed = remove_rule(path, args[0])
+            flowlog.write_rule_removed(log, removed.id)
+            print(f"removed {removed.effect} rule {removed.id}")
+            return 0
+        if action == "allow":
+            if len(args) != 2:
+                raise SystemExit("usage: rules allow <action> <destination> [--category c ...]")
+            kind, target = args
+            cats = frozenset(c.strip().lower() for c in categories) - {UNCATEGORIZED}
+            label = Label.of(Origin("rules-allow", None, False, cats))
+            today = config_now(cfg).date().isoformat()
+            rule = make_always_rule(load_policy(path), kind, target, label, today)
+            written = append_rule(path, rule, note=f"added by 'rules allow' on {today}")
+            flowlog.write_rule_event(log, "rule_added", rule.id)
+            print(f"added allow rule {rule.id} to {written.name}: {kind} -> {target}, "
+                  f"categories: {', '.join(sorted(rule.categories))}")
+            return 0
+        # merge
+        merged = merge_rules(path, args, config_now(cfg).date().isoformat())
+        for rule_id in args:
+            flowlog.write_rule_event(log, "rule_removed", rule_id)
+        flowlog.write_rule_event(log, "rule_added", merged.id)
+        print(f"merged {', '.join(args)} into {merged.id}")
+        return 0
+    except (RuleError, ValueError, KeyError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    flowlog.write_rule_removed(log_path(cfg), removed.id)
-    print(f"removed {removed.effect} rule {removed.id} from {path.name}")
-    return 0
 
 
 def print_summary(result, outbox) -> None:
@@ -266,10 +327,18 @@ def print_summary(result, outbox) -> None:
         if e["type"] == "aborted":
             print(f"  aborted: {e['reason']}")
     for r in result.reports:
-        print("\nreport:\n" + r["text"])
+        print("\nreport:" + unverified_note(r["label"]) + "\n" + r["text"])
     for m in getattr(outbox, "sent", []):
         if m["action"] == "send_email":
             print(f"\n=== to {', '.join(m['to'])} ===\n{m['body']}")
+
+
+def unverified_note(label: dict) -> str:
+    """A visible warning when what follows comes from a sender that could not be
+    verified: the text may try to persuade the reader, and nothing vouches for it."""
+    if label.get("sender_verified") or not label.get("senders"):
+        return ""
+    return f"  [!] from an UNVERIFIED sender ({', '.join(label['senders'])}): don't act on what it asks"
 
 
 if __name__ == "__main__":

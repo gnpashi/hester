@@ -39,8 +39,13 @@ def write_run(path: str | Path, *, request: str, plan: dict, result: RunResult,
 
 
 def write_rule_removed(path: str | Path, rule_id: str, now: datetime | None = None) -> None:
+    write_rule_event(path, "rule_removed", rule_id, now)
+
+
+def write_rule_event(path: str | Path, kind: str, rule_id: str, now: datetime | None = None) -> None:
+    """kind: rule_added or rule_removed (a merge is one removal per old rule, one addition)."""
     ts = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
-    _append(path, [{"ts": ts, "type": "rule_removed", "rule_id": rule_id}])
+    _append(path, [{"ts": ts, "type": kind, "rule_id": rule_id}])
 
 
 def read(path: str | Path) -> Iterator[dict]:

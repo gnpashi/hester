@@ -1,4 +1,4 @@
-"""Router tests. For every rule in rules.yaml: one allowed case, one blocked case."""
+"""Router tests. For every rule in rules/: one allowed case, one blocked case."""
 
 from pathlib import Path
 
@@ -19,7 +19,7 @@ from agent.router import (
 )
 from agent.rules_file import load_policy
 
-POLICY = load_policy(Path(__file__).parent.parent / "rules.yaml")
+POLICY = load_policy(Path(__file__).parent.parent / "rules")
 
 
 def email(n, sender, verified=True, cats=()):

@@ -25,7 +25,7 @@ outbox:
   allow_only:                   # hard safety net: nothing is ever sent anywhere else
     - me@example.com
 
-rules: rules.yaml
+rules: rules
 categories: categories.yaml     # add the domains/addresses you send test mail from
 
 models:

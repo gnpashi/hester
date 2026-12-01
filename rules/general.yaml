@@ -1,0 +1,22 @@
+# Routing map, general part. All files in this folder are loaded together:
+# everything not allowed in one of them is blocked or asked about, and a deny
+# rule in any file wins over an allow rule in any other.
+default: ask        # ask | deny. Set it in this file only.
+
+rules:
+  # Reply to whoever sent the email, using only that email's content.
+  - id: reply-to-sender
+    allow:
+      action: send_email
+      to: "$origin.sender"
+      data_from: "$origin"
+    require:
+      sender_verified: true
+
+  # ---- הכללים שלי. להחליף את כתובות ה-example בכתובות האמיתיות ----
+
+  # לשלוח לעצמי כל דבר (חוץ ממה שכלל deny חוסם, למשל בנק).
+  - id: anything-to-me
+    allow:
+      action: send_email
+      to: [me@example.com]

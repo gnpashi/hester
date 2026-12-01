@@ -66,7 +66,10 @@ anything else, whatever the rules say), and run with
 
 ## Rules
 
-`rules.yaml` is the routing map. Examples:
+`rules/` is the routing map, split by topic (`general.yaml`, `finance.yaml`,
+`medical.yaml`, `people.yaml`). All files load together: a `deny` in any file
+wins over an `allow` in any other, and `default` is set in one file only.
+Examples:
 
 ```yaml
 default: ask
@@ -92,13 +95,21 @@ Categories come from `categories.yaml` (sender domains and addresses), never
 from a model.
 
 ```
-python -m agent rules list
+python -m agent rules list                    # rules, plus suggestions
 python -m agent rules rm <rule-id>
-python -m agent log --last 20        # what left, what was blocked, which rule decided
+python -m agent rules allow send_email boss@corp.example --category work
+python -m agent rules merge <rule-id> <rule-id>
+python -m agent log --last 20                 # what left, what was blocked, which rule decided
 ```
 
-When you answer an approval with **always**, a narrow rule is added to
-`rules.yaml` and shown at the end of the run.
+When you answer an approval with **always**, a narrow rule goes to
+`rules/auto.yaml`. To keep that file small, `rules list` and the end of every
+run suggest (and only suggest):
+
+- removing an auto-added rule that hasn't been used for 30 days;
+- making something permanent after you approved the same thing **once** three times;
+- merging rules that differ only in their recipients (the merged rule allows
+  exactly the same, never a wildcard).
 
 ## Approvals on Telegram
 
@@ -125,8 +136,8 @@ Only your chat can answer. No answer within the timeout counts as reject.
 - A reader model that misreads an email gives you a wrong summary or answer.
   The router stops leaks, not mistakes.
 - Text you are shown (a summary, a draft) can still try to persuade *you*.
-  Approval questions show where the data came from and whether the sender is
-  verified; read them.
+  Reports and approval questions built from an unverified sender carry a
+  warning; read it.
 - Rules you write too broadly. `deny` rules for sensitive categories are the
   safety net.
 

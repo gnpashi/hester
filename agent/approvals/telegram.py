@@ -11,10 +11,17 @@ Security notes:
   * After `max_per_hour` questions, further ones are rejected without asking,
     and one summary message lists them at the end of the run, so the owner is
     never flooded.
+
+Several requests can run at once (the bot runs each in its own thread). Then
+only the bot's loop reads updates (`dispatched`), and hands each button press
+to the question it belongs to, by the random id in the button. Each request's
+messages and questions reply to the owner's message that started it, and stay
+in its Telegram topic if the chat has topics.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import os
@@ -79,9 +86,15 @@ class TelegramApprover:
     # Bot mode also listens for messages. Messages that arrive while waiting
     # for a button press are kept here for the bot, not dropped.
     listen_messages: bool = False
-    asking: bool = False  # a question is on the screen: "typing..." pauses meanwhile
+    asking: int = 0  # questions on the screen now: "typing..." pauses meanwhile
     inbox: list[dict] = field(default_factory=list)
+    # True in the bot: its loop reads the updates and calls `route` with each
+    # button press; a question waits for its own answer instead of polling.
+    dispatched: bool = False
     _offset: int | None = None
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _waiting: dict = field(default_factory=dict, repr=False)  # question id -> [Event, answer]
+    _local: threading.local = field(default_factory=threading.local, repr=False)
 
     def poll(self, timeout: int) -> list[dict]:
         """One getUpdates call; acknowledges what it returns."""
@@ -99,6 +112,11 @@ class TelegramApprover:
     def owner_requests(self, updates: list[dict]) -> list[str]:
         """Texts the owner typed to the bot. Anything else is ignored: other
         people, other chats, and forwarded messages (someone else wrote those)."""
+        return [m["text"] for m in self.owner_messages(updates)]
+
+    def owner_messages(self, updates: list[dict]) -> list[dict]:
+        """Like owner_requests, with where each message is: {"text",
+        "message_id", "thread"} (thread = the Telegram topic, 0 if none)."""
         out = []
         for update in updates:
             msg = update.get("message") or {}
@@ -110,12 +128,39 @@ class TelegramApprover:
                 continue
             text = (msg.get("text") or "").strip()
             if text:
-                out.append(text)
+                thread = msg.get("message_thread_id") if msg.get("is_topic_message") else 0
+                out.append({"text": text, "message_id": msg.get("message_id"), "thread": int(thread or 0)})
         return out
 
-    def say(self, text: str) -> None:
+    # ---------------------------------------------------------------- where
+
+    @contextlib.contextmanager
+    def replying(self, thread: int = 0, reply_to: int | None = None):
+        """Inside this block (in this thread), messages and questions go to
+        that topic and reply to that message."""
+        before = getattr(self._local, "where", None)
+        self._local.where = (thread, reply_to)
+        try:
+            yield
+        finally:
+            self._local.where = before
+
+    def _where(self, thread: int | None = None, reply: bool = True) -> dict:
+        t, reply_to = getattr(self._local, "where", None) or (0, None)
+        if thread is not None:
+            t, reply_to = thread, None
+        out: dict[str, Any] = {"chat_id": self.chat_id}
+        if t:
+            out["message_thread_id"] = t
+        if reply and reply_to:
+            out["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+        return out
+
+    def say(self, text: str, thread: int | None = None) -> None:
+        """Send text to the owner: to the current request's topic, or to
+        `thread` when given (a reminder goes back to where it was set)."""
         for start in range(0, max(len(text), 1), 4000):  # Telegram's limit is 4096 characters
-            self.call("sendMessage", {"chat_id": self.chat_id, "text": text[start:start + 4000],
+            self.call("sendMessage", {**self._where(thread, reply=start == 0), "text": text[start:start + 4000],
                                       "link_preview_options": {"is_disabled": True}})
 
     # ---------------------------------------------------------------- asking
@@ -127,28 +172,35 @@ class TelegramApprover:
         return _Typing(self, every)
 
     def ask(self, request: ApprovalRequest) -> str:
-        self.asking = True
+        with self._lock:
+            self.asking += 1
         try:
             return self._ask(request)
         finally:
-            self.asking = False
+            with self._lock:
+                self.asking -= 1
 
     def _ask(self, request: ApprovalRequest) -> str:
         now = self.clock()
-        while self.asked_at and now - self.asked_at[0] > 3600:
-            self.asked_at.popleft()
-        # The hourly cap stops emails from flooding the owner with questions.
-        # Server commands only ever come from the owner's own request, so a
-        # long server task is not cut off by it.
-        if request.action != "run_command":
-            if len(self.asked_at) >= self.max_per_hour:
-                self.skipped.append(request)
-                return REJECT
-            self.asked_at.append(now)
+        with self._lock:
+            while self.asked_at and now - self.asked_at[0] > 3600:
+                self.asked_at.popleft()
+            # The hourly cap stops emails from flooding the owner with questions.
+            # Server commands only ever come from the owner's own request, so a
+            # long server task is not cut off by it.
+            if request.action != "run_command":
+                if len(self.asked_at) >= self.max_per_hour:
+                    self.skipped.append(request)
+                    return REJECT
+                self.asked_at.append(now)
 
         qid = secrets.token_hex(6)
+        slot = [threading.Event(), None]
+        if self.dispatched:
+            with self._lock:
+                self._waiting[qid] = slot
         msg = self.call("sendMessage", {
-            "chat_id": self.chat_id,
+            **self._where(),
             "text": question_text(request),
             "link_preview_options": {"is_disabled": True},
             # One button per row: full-width buttons are easier to read and to press.
@@ -159,7 +211,15 @@ class TelegramApprover:
                 [{"text": "דחה", "callback_data": f"{qid}:r"}],
             ]},
         })
-        answer = self._wait(qid, deadline=now + self.timeout_seconds)
+        try:
+            if self.dispatched:
+                slot[0].wait(max(0.0, self.timeout_seconds))
+                answer = slot[1]
+            else:
+                answer = self._wait(qid, deadline=now + self.timeout_seconds)
+        finally:
+            with self._lock:
+                self._waiting.pop(qid, None)
         label = {ONCE: "✅ אושר פעם אחת", ALWAYS: "✅ אושר תמיד (נוסף כלל)", REJECT: "❌ נדחה"}[answer or REJECT]
         if answer is None:
             label = "⌛ לא התקבלה תשובה בזמן, נדחה"
@@ -193,6 +253,30 @@ class TelegramApprover:
                 return answer
         return None
 
+    def route(self, update: dict) -> bool:
+        """Bot mode: a button press read by the bot's loop goes to the question
+        it belongs to. Returns True if the update was a button press."""
+        cq = update.get("callback_query")
+        if not cq:
+            return False
+        if not self._from_owner(cq):
+            return True  # someone else pressed a button: ignore
+        got_qid, _, choice = cq.get("data", "").partition(":")
+        answer = {"o": ONCE, "a": ALWAYS, "r": REJECT}.get(choice)
+        with self._lock:
+            slot = self._waiting.get(got_qid)
+            if slot is not None and answer is not None and slot[1] is None:
+                slot[1] = answer
+                slot[0].set()
+            else:
+                slot = None
+        try:
+            self.call("answerCallbackQuery", {"callback_query_id": cq["id"]} if slot is not None else
+                      {"callback_query_id": cq["id"], "text": "השאלה הזו כבר לא פעילה"})
+        except Exception:
+            pass
+        return True
+
     def _from_owner(self, cq: dict) -> bool:
         chat = ((cq.get("message") or {}).get("chat") or {}).get("id")
         user = (cq.get("from") or {}).get("id")
@@ -205,17 +289,20 @@ class TelegramApprover:
 
     def finish(self) -> None:
         """One message listing what was rejected without asking."""
-        if not self.skipped:
+        with self._lock:
+            skipped, self.skipped = self.skipped, []
+        if not skipped:
             return
+        self.skipped = skipped  # the lines below read it
         lines = [f"עוד {len(self.skipped)} בקשות נדחו בלי לשאול (יותר מ-{self.max_per_hour} שאלות בשעה):"]
         for r in self.skipped[:20]:
             lines.append(f"• {r.action} → {', '.join(r.targets)}")
         if len(self.skipped) > 20:
             lines.append(f"• ועוד {len(self.skipped) - 20}")
         lines.append("אפשר להריץ שוב כדי לעבור עליהן.")
-        self.call("sendMessage", {"chat_id": self.chat_id, "text": "\n".join(lines),
-                                  "link_preview_options": {"is_disabled": True}})
         self.skipped = []
+        self.call("sendMessage", {**self._where(), "text": "\n".join(lines),
+                                  "link_preview_options": {"is_disabled": True}})
 
 
 def question_text(r: ApprovalRequest) -> str:
@@ -250,6 +337,7 @@ def find_chat_ids(call: Callable[[str, dict], Any]) -> list[tuple[int, str]]:
 class _Typing:
     def __init__(self, approver: TelegramApprover, every: float):
         self.approver, self.every = approver, every
+        self.where = approver._where(reply=False)  # the topic of the request that started it
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True, name="telegram-typing")
 
@@ -257,7 +345,7 @@ class _Typing:
         while True:
             if not self.approver.asking:
                 try:
-                    self.approver.call("sendChatAction", {"chat_id": self.approver.chat_id, "action": "typing"})
+                    self.approver.call("sendChatAction", {**self.where, "action": "typing"})
                 except Exception:
                     pass  # only a nicety: never let it break a run
             if self._stop.wait(self.every):

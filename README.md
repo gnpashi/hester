@@ -87,6 +87,34 @@ python -m agent bot --config config.imap.yaml       # send requests from Telegra
   never what an email says. The conversation is kept in memory only, ends
   after 30 quiet minutes, and `/new` starts over. "Hi" and "thanks" get a
   fixed reply and cost nothing.
+- **Several requests at once.** Send the next request without waiting: each
+  one runs on its own (up to 4 at a time), and its answer and approval
+  questions come as a reply to the message that started it. A server task
+  waiting for your approval doesn't hold up "what came today?". If you turn
+  on topics for the bot's chat in Telegram, each topic is its own
+  conversation.
+- **Reminders.** "Remind me tomorrow at 9 to call the bank", "every day at
+  18:00 ...", "in 20 minutes ...". They come to the chat (and topic) where
+  you asked. `/reminders` lists them, each with its own `/cancel_<n>`. The
+  time always comes from your request; a reminder's text can come from an
+  email ("remind me about Dana's email on Sunday"), and then it carries the
+  unverified-sender warning when it goes off.
+
+## Files
+
+"Save today's senders in contacts.json", "log my weight 80.5 in
+health/weight.json", "what's in contacts.json?". The agent writes JSON (and
+.txt, .md, .csv) in the `files/` folder next to the config, and can read it
+back to answer or update it.
+
+- The file name is always plain text from your request, kept inside
+  `files/` (no `..`, no absolute paths, at most two folders deep, 1 MB a file).
+- **The label stays with the data.** `files/.labels.json` remembers which
+  emails each file's content came from. Reading the file gives that label
+  back, so writing bank mail to a file and emailing the file later is still
+  blocked by the bank rule. Writing email data to a file is routed like any
+  other action (it asks unless a rule allows `write_file`); your own values
+  are written without asking.
 
 ## Tidying the mailbox
 

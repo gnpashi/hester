@@ -17,6 +17,7 @@ it ends after IDLE_MINUTES of quiet, and "/new" starts over.
 from __future__ import annotations
 
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -45,9 +46,12 @@ class Conversation:
     _meta: dict[str, tuple] = field(default_factory=dict)  # email id -> (sender, date)
     _next: int = 1
     _last: float = 0.0
+    # Requests in one conversation may run at the same time (agent/__main__.py).
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     def reset(self) -> None:
-        self.turns, self._meta, self._next = [], {}, 1
+        with self._lock:
+            self.turns, self._meta, self._next = [], {}, 1
 
     def _expire(self) -> None:
         if self.turns and self.clock() - self._last > IDLE_MINUTES * 60:
@@ -57,6 +61,10 @@ class Conversation:
 
     def context(self) -> str:
         """Earlier turns, as the planner may see them. Empty when there are none."""
+        with self._lock:
+            return self._context()
+
+    def _context(self) -> str:
         self._expire()
         if not self.turns:
             return ""
@@ -76,7 +84,8 @@ class Conversation:
     def resolve(self, plan: dict) -> dict:
         """Swap every fetch's "refs" for the real email ids. The planner may not
         write "ids" itself: it can only point at emails this conversation named."""
-        known = {ref: eid for t in self.turns for ref, eid in t.refs}
+        with self._lock:
+            known = {ref: eid for t in self.turns for ref, eid in t.refs}
 
         def walk(steps):
             for step in steps if isinstance(steps, list) else []:
@@ -104,6 +113,10 @@ class Conversation:
     def record(self, request: str, result) -> None:
         """Remember this request and the emails it was about: the ones that
         reached a report or an action. If none did, every email fetched."""
+        with self._lock:
+            self._record(request, result)
+
+    def _record(self, request: str, result) -> None:
         self._expire()
         seen = getattr(result, "seen", {}) or {}
         mentioned: set[str] = set()

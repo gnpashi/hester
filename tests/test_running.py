@@ -241,7 +241,7 @@ def test_bot_runs_only_the_owners_own_requests(cfg):
     approver = TelegramApprover(call=api, chat_id=OWNER)
     planned = []
     bot_command(cfg, max_requests=1, approver=approver,
-                plan_for=lambda text: planned.append(text) or reply_plan(DANA),
+                plan_for=lambda text, conv: planned.append(text) or reply_plan(DANA),
                 reader=ManifestReader(), drafter=LeakyDrafter())
     assert planned == ["answer dana"]
     assert "כתוב לי בקשה" in api.said[0]  # /start got the help text
@@ -252,7 +252,7 @@ def test_bot_reports_failures_instead_of_dying(cfg):
     api = ChatBot([message("do something")])
     approver = TelegramApprover(call=api, chat_id=OWNER)
 
-    def bad_plan(text):
+    def bad_plan(text, conv=None):
         raise ValueError("the planner could not make a valid plan")
 
     bot_command(cfg, max_requests=1, approver=approver, plan_for=bad_plan)
@@ -291,7 +291,7 @@ def test_bot_survives_a_telegram_timeout(cfg, monkeypatch, capsys):
 
     api = Flaky([message("/start"), message("answer dana")])
     bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
-                plan_for=lambda t: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
+                plan_for=lambda t, c: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
     assert "timed out" in capsys.readouterr().err
     assert "Hester" in api.said[0] and api.said[-1].startswith("sent ")
 
@@ -319,7 +319,7 @@ def test_a_planner_crash_in_the_bot_is_logged(cfg):
 
     api = ChatBot([message("do something")])
 
-    def bad_plan(text):
+    def bad_plan(text, conv=None):
         raise TimeoutError("planner timed out")
 
     bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER), plan_for=bad_plan)
@@ -404,6 +404,6 @@ def test_the_bot_sets_its_command_menu_and_shows_typing(cfg):
 
     api = Api([message("answer dana")])
     bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
-                plan_for=lambda t: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
+                plan_for=lambda t, c: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
     assert "setMyCommands" in Api.methods and "sendChatAction" in Api.methods
     assert len(api.said) == 1 and api.said[0].startswith("sent ")

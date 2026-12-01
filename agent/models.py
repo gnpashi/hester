@@ -279,6 +279,26 @@ A plan is {"steps": [...]}. Step kinds:
   {"act": {"run_command": {"command": {"lit": "<shell command>"}}}}
       One exact shell command, when the owner gives the command itself
       ("run df -h"). Otherwise use server_task.
+  {"act": {"remind": {"at": {"lit": "<time>"}, "text": "<value>", "every": {"lit": "day"|"week"}}}}
+      Sends the owner a reminder on Telegram at that time. <time> is
+      "in 20 minutes" (minutes/hours/days/weeks), "today HH:MM",
+      "tomorrow HH:MM" or an ISO time like "2027-01-05T09:00", worked out
+      from "Now:" above the request. "text" is usually a constant in the
+      owner's words; it can also be a value, e.g. an email's summary.
+      "every" is optional, for "every day" / "every week".
+  {"act": {"write_file": {"path": {"lit": "<name>"}, "data": "<value>", "mode": {"lit": "replace"|"append"}}}}
+      Saves data in the owner's files. <name> is a file name the owner gave
+      or a short clear one you choose, ending in .json (preferred), .txt,
+      .md or .csv; folders allowed ("trips/2027.json"). JSON: "replace"
+      writes the value; "append" adds it to the list in the file (creating
+      it), so in a for_each append one item per email. "data" can be a
+      value (an email field, an extract result) or a constant, including a
+      JSON object: {"lit": {"date": "2026-12-01", "weight": 80}}.
+  {"id": "<name>", "read": {"path": {"lit": "<name>"}}}
+      Reads one of the owner's files (listed above the request when there
+      are any). JSON gives its structure (fields, lists); a missing file is
+      empty. Use it to answer about the file or to update it: read, then
+      write_file with replace.
   {"report": ["<value>", ...]}
       Shows something to the owner: answers, summaries, what was found.
       Don't report that an action happened ("Archived ..."): an action can
@@ -288,7 +308,8 @@ A plan is {"steps": [...]}. Step kinds:
 Values: a bare string is a reference: a name you defined, optionally with
 fields: "m", "m.sender", "info.summary". An email has the fields id, sender,
 display_name, subject, date, body, to, cc, reply_to, attachments. A constant is
-written {"lit": ...}, e.g. {"lit": "Re: your question"}. Names defined inside a
+written {"lit": ...}, e.g. {"lit": "Re: your question"}; a constant may be
+text, a number, true/false, a list or a JSON object. Names defined inside a
 "then", "else" or "do" block exist only inside it. Every id must be new.
 
 Guidelines:
@@ -308,6 +329,7 @@ Guidelines:
 - Filter by "category" only when the owner names that kind of mail. Categories
   come from the sender's address and many emails have none, so a category
   filter you guessed can silently miss the email the owner means.
+- For a reminder, don't also report it: the summary already shows it.
 - Put the result in "plan_json" as a JSON string."""
 
 

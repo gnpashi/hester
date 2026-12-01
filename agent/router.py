@@ -47,6 +47,7 @@ DESTINATION_FIELD = {
     "label": "tag",  # optional in rules: no `tag` = any tag
     "run_command": None,  # a command on the owner's server: always asked, see interpreter
     "server_task": None,  # a task for the server agent: each of its commands is asked
+    "write_file": None,  # a file in the agent's own folder; the name is a constant from the owner
     "archive": None,  # the destination is the email itself
     "mark_read": None,
     "trash": None,

@@ -25,6 +25,9 @@ Step forms (see SPEC.md, "שפת התוכנית"):
   {"for_each": "mails", "as": "m", "do": [...]}
   {"act": {"send_email": {"to": "m.sender", "body": "reply", "in_reply_to": "m"}}}
   {"act": {"write_app": {"app": {"lit": "budget"}, "data": "info"}}}
+  {"act": {"remind": {"at": {"lit": "tomorrow 09:00"}, "text": {"lit": "call the bank"}}}}
+  {"act": {"write_file": {"path": {"lit": "contacts.json"}, "data": "info", "mode": {"lit": "append"}}}}
+  {"id": "c", "read": {"path": {"lit": "contacts.json"}}}
   {"report": ["info.summary"]}
 
 A bare string is a reference to a value. A constant is written {"lit": ...}.
@@ -39,6 +42,7 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from .connectors.eml import Item
+from .files import FileError, check_path, labeled
 from .labels import Label
 from .router import ALLOW, ASK, DENY, MAILBOX_ACTIONS, Action, Policy, decide, make_always_rule
 from .schemas import DRAFT_KINDS, MAX_QUESTION_CHARS, SCHEMAS, ModelOutputError, validate, validate_draft
@@ -169,13 +173,15 @@ def reply_subject(subject: str) -> str:
 
 _NAME = r"[a-z_][a-z0-9_]*"
 _REF = re.compile(rf"^{_NAME}(\.{_NAME})*$")
-_STEP_KINDS = ("fetch", "extract", "draft", "if", "for_each", "act", "report")
+_STEP_KINDS = ("fetch", "extract", "draft", "read", "if", "for_each", "act", "report")
 _ACT_FIELDS = {"send_email": {"to", "body", "subject", "in_reply_to"}, "write_app": {"app", "data"},
                "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"},
-               "run_command": {"command"}, "server_task": {"task"}}
+               "run_command": {"command"}, "server_task": {"task"},
+               "remind": {"at", "text", "every"}, "write_file": {"path", "data", "mode"}}
 _ACT_REQUIRED = {"send_email": {"to", "body"}, "write_app": {"app", "data"},
                  "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"},
-                 "run_command": {"command"}, "server_task": {"task"}}
+                 "run_command": {"command"}, "server_task": {"task"},
+                 "remind": {"at", "text"}, "write_file": {"path", "data"}}
 MAX_COMMAND_CHARS = 2000
 _SERVER_ACTIONS = frozenset({"run_command", "server_task"})
 # A server command is the most powerful action there is, so three locks:
@@ -185,6 +191,22 @@ _SERVER_ACTIONS = frozenset({"run_command", "server_task"})
 #      or an "if" on what an email said), it is refused;
 #   3. it is always asked, whatever the rules say, and "approve always" counts
 #      as once: no rule ever lets a command run by itself.
+# Reminders and files stay with the owner. A reminder goes only to the owner's
+# chat, like a report, so the router is not asked; its time is a constant from
+# the owner's request. A file is written only to the agent's own folder, by a
+# constant name, and keeps the label of what was written (agent/files.py);
+# writing email data to a file is routed like any other action.
+REPEAT_EVERY = ("day", "week")
+MAX_REMINDER_DAYS = 400
+
+
+def _lit_str(args: dict, key: str) -> str | None:
+    v = args.get(key)
+    if isinstance(v, dict) and set(v) == {"lit"} and isinstance(v["lit"], str) and v["lit"].strip():
+        return v["lit"]
+    return None
+
+
 _MAILBOX_VERB = {"archive": "Archive", "mark_read": "Mark as read", "trash": "Move to trash", "label": "Label"}
 
 
@@ -214,7 +236,7 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
         if set(step) - allowed:
             raise PlanError(f"{kind}: unexpected keys {sorted(set(step) - allowed)}")
 
-        produces = kind in ("fetch", "extract", "draft")
+        produces = kind in ("fetch", "extract", "draft", "read")
         if produces:
             sid = step.get("id")
             if not isinstance(sid, str) or not re.fullmatch(_NAME, sid):
@@ -231,6 +253,13 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
             ids = body.get("ids")
             if ids is not None and (not isinstance(ids, list) or not all(isinstance(i, str) for i in ids)):
                 raise PlanError("fetch ids must be a list of email ids")
+        elif kind == "read":
+            if not isinstance(body, dict) or set(body) != {"path"} or _lit_str(body, "path") is None:
+                raise PlanError('read takes a fixed file name: {"path": {"lit": "contacts.json"}}')
+            try:
+                check_path(body["path"]["lit"])
+            except FileError as e:
+                raise PlanError(str(e)) from None
         elif kind == "extract":
             if not isinstance(body, dict) or not {"from", "schema"} <= set(body) <= {"from", "schema", "question"}:
                 raise PlanError("extract takes 'from', 'schema' and optional 'question'")
@@ -282,6 +311,20 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
                 if not (isinstance(cmd, dict) and set(cmd) == {"lit"} and isinstance(cmd["lit"], str)
                         and cmd["lit"].strip() and len(cmd["lit"]) <= MAX_COMMAND_CHARS):
                     raise PlanError(f'{action} takes fixed text: {{"{field_name}": {{"lit": "..."}}}}')
+            if action == "remind":
+                if _lit_str(args, "at") is None:
+                    raise PlanError('remind takes a fixed time: {"at": {"lit": "tomorrow 09:00"}}')
+                if "every" in args and _lit_str(args, "every") not in REPEAT_EVERY:
+                    raise PlanError('remind "every" is {"lit": "day"} or {"lit": "week"}')
+            if action == "write_file":
+                if _lit_str(args, "path") is None:
+                    raise PlanError('write_file takes a fixed file name: {"path": {"lit": "contacts.json"}}')
+                try:
+                    check_path(args["path"]["lit"])
+                except FileError as e:
+                    raise PlanError(str(e)) from None
+                if "mode" in args and _lit_str(args, "mode") not in ("replace", "append"):
+                    raise PlanError('write_file "mode" is {"lit": "replace"} or {"lit": "append"}')
             for operand in args.values():
                 _check_operand(operand, scope)
         elif kind == "report":
@@ -305,12 +348,23 @@ def _check_operand(operand: Any, scope: set[str]) -> None:
     if isinstance(operand, dict):
         if set(operand) != {"lit"}:
             raise PlanError(f"a constant is written {{\"lit\": ...}}: {operand!r}")
-        if not isinstance(operand["lit"], (str, int, bool, list)) or (
-            isinstance(operand["lit"], list) and not all(isinstance(x, str) for x in operand["lit"])
-        ):
+        if not _json_constant(operand["lit"], 0):
             raise PlanError(f"bad constant: {operand!r}")
         return
     _check_ref(operand, scope)
+
+
+def _json_constant(x: Any, depth: int) -> bool:
+    """Text, a number, yes/no, or lists and objects of those (for JSON files)."""
+    if depth > 6:
+        return False
+    if isinstance(x, (str, bool, int, float)):
+        return True
+    if isinstance(x, list):
+        return len(x) <= 200 and all(_json_constant(v, depth + 1) for v in x)
+    if isinstance(x, dict):
+        return len(x) <= 100 and all(isinstance(k, str) and _json_constant(v, depth + 1) for k, v in x.items())
+    return False
 
 
 def _check_condition(cond: Any, scope: set[str]) -> None:
@@ -348,7 +402,11 @@ class Interpreter:
         mailbox: Mailbox | None = None,
         host=None,  # agent.connectors.host.HostCommands: runs approved commands on the server
         server=None,  # agent.server_agent.ServerAgent: works on the server in steps
+        files=None,  # agent.files.Files: the owner's folder of files
+        thread: int = 0,  # the chat thread a reminder goes back to
     ) -> None:
+        self.files = files
+        self.thread = thread
         self.host = host
         self.server = server
         self.memory = memory
@@ -391,6 +449,13 @@ class Interpreter:
                 env[step["id"]] = self._extract(step["extract"], env, pc)
             elif "draft" in step:
                 env[step["id"]] = self._draft(step["draft"], env, pc)
+            elif "read" in step:
+                if self.files is None:
+                    raise _Abort("files are not set up")
+                try:
+                    env[step["id"]] = self.files.read(step["read"]["path"]["lit"]).joined(pc)
+                except FileError as e:
+                    raise _Abort(str(e)) from None
             elif "if" in step:
                 taken, cond_label = self._condition(step["if"], env)
                 branch = step["then"] if taken else step.get("else", [])
@@ -479,6 +544,9 @@ class Interpreter:
         label = Label.union(pc, *(deep_label(v) for v in operands.values()))
 
         event = {"type": "act", "action": action, "label": label.to_dict()}
+        if action == "remind":
+            self._remind(operands, label, event)
+            return
         try:
             if action == "send_email":
                 targets = tuple(self._strings(operands["to"]))
@@ -510,6 +578,11 @@ class Interpreter:
                 command = render(operands["command" if action == "run_command" else "task"])
                 targets = ("server",)
                 preview = f"Run on the server:\n\n{command}"
+            elif action == "write_file":
+                path = check_path(render(operands["path"]))
+                append = "mode" in operands and render(operands["mode"]) == "append"
+                targets = (path,)
+                preview = f"{'Add to' if append else 'Write'} the file {path}:\n\n{render(operands['data'])}"
             else:
                 targets = (render(operands["app"]),)
                 body_text = render(operands["data"])
@@ -584,6 +657,11 @@ class Interpreter:
                 event["task"], event["answer"] = command, done.answer
                 event["steps"] = [{"command": s["command"], "exit": s.get("exit"), "rejected": s.get("rejected", False)}
                                   for s in done.steps]
+            elif action == "write_file":
+                if self.files is None:
+                    raise RuntimeError("files are not set up")
+                event["path"] = path
+                event["note"] = self.files.write(path, operands["data"], label, append=append)
             else:
                 self.outbox.write_app(targets[0], body_text)
         except Exception as e:  # delivery failed, or the outbox's own safety net refused
@@ -594,6 +672,30 @@ class Interpreter:
             self.memory.record(key, SENT, self.now)
         self._events.append({**event, "verdict": verdict, "approval": approval,
                              "rule_ids": rule_ids, "sent": True})
+
+    def _remind(self, operands: dict, label: Label, event: dict) -> None:
+        """A reminder goes only to the owner, so it is not routed. Its time is
+        a constant the plan wrote; its text may come from an email, and then
+        the warning about the sender goes with it."""
+        event["targets"] = ["owner"]
+        try:
+            if self.memory is None:
+                raise ValueError("reminders need the state file")
+            at = self._time(render(operands["at"]))
+            if at < self.now - timedelta(minutes=1):
+                raise ValueError(f"that time has passed: {at.isoformat(timespec='minutes')}")
+            if at > self.now + timedelta(days=MAX_REMINDER_DAYS):
+                raise ValueError("a reminder can be at most a year ahead")
+            text = render(operands["text"]).strip()[:1000]
+            if not text:
+                raise ValueError("a reminder needs text")
+            every = render(operands["every"]) if "every" in operands else None
+            rid = self.memory.add_reminder(at, text, label.to_dict(), every, self.thread)
+        except (ValueError, _Abort) as e:
+            self._events.append({**event, "verdict": DENY, "rule_ids": [], "reason": str(e)})
+            return
+        self._events.append({**event, "verdict": ALLOW, "rule_ids": [], "sent": True, "reminder": rid,
+                             "at": at.isoformat(timespec="minutes"), "every": every, "text": text})
 
     # -------------------------------------------------------------- values
 
@@ -609,7 +711,7 @@ class Interpreter:
     def _operand(self, operand: Any, env: dict[str, Value]) -> Value:
         if isinstance(operand, dict):
             data = operand["lit"]
-            return literal([literal(x) for x in data] if isinstance(data, list) else data)
+            return labeled(data, Label.empty()) if isinstance(data, (list, dict)) else literal(data)
         return self._ref(operand, env)
 
     def _strings(self, value: Value) -> list[str]:
@@ -622,9 +724,13 @@ class Interpreter:
     def _time(self, spec: Any) -> datetime:
         if not isinstance(spec, str):
             raise _Abort(f"bad time: {spec!r}")
-        m = re.fullmatch(r"(today|yesterday) (\d{1,2}):(\d{2})", spec.strip())
+        m = re.fullmatch(r"in (\d{1,4}) (minute|hour|day|week)s?", spec.strip())
         if m:
-            day = self.now.date() - timedelta(days=1 if m[1] == "yesterday" else 0)
+            unit = {"minute": "minutes", "hour": "hours", "day": "days", "week": "weeks"}[m[2]]
+            return (self.now + timedelta(**{unit: int(m[1])})).replace(second=0, microsecond=0)
+        m = re.fullmatch(r"(today|yesterday|tomorrow) (\d{1,2}):(\d{2})", spec.strip())
+        if m:
+            day = self.now.date() + timedelta(days={"yesterday": -1, "today": 0, "tomorrow": 1}[m[1]])
             return datetime(day.year, day.month, day.day, int(m[2]), int(m[3]), tzinfo=self.now.tzinfo)
         try:
             t = datetime.fromisoformat(spec)

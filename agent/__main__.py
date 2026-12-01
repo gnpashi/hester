@@ -28,7 +28,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -44,6 +46,7 @@ from .connectors.imap import ImapConfig, fetch_items
 from .connectors.drafts import DraftsConfig, DraftsOutbox
 from .connectors.mailbox import ImapMailbox, MailboxConfig
 from .connectors.smtp import SmtpConfig, SmtpOutbox
+from .files import Files
 from .interpreter import (ALWAYS, ONCE, REJECT, ApprovalRequest, Interpreter, RecordingMailbox, RecordingOutbox,
                           RejectAll, validate_plan)
 from .models import Drafter, ModelConfig, OpenRouterClient, Planner, Reader
@@ -182,12 +185,28 @@ def open_state(cfg: dict) -> State:
     return State(cfg["_base"] / cfg.get("state", "state.sqlite"))
 
 
+def files_for(cfg: dict) -> Files:
+    """The owner's folder of files the agent writes (JSON, text)."""
+    return Files(cfg["_base"] / cfg.get("files", "files"))
+
+
+def planner_context(cfg: dict, conversation=None) -> str:
+    """What the planner may know besides the request: the time (for
+    reminders), the names of the owner's files, and the conversation so far.
+    Never any email content."""
+    now = config_now(cfg)
+    lines = [f"Now: {now.isoformat(timespec='minutes')} ({now.strftime('%A')})"]
+    names = files_for(cfg).names()
+    if names:
+        lines.append("The owner's files: " + ", ".join(names[:50]) + (" ..." if len(names) > 50 else ""))
+    earlier = conversation.context() if conversation is not None else ""
+    return "\n".join(lines) + (f"\n\n{earlier}" if earlier else "")
+
+
 def make_plan(cfg: dict, request: str, client, conversation=None) -> dict:
     categories = load_categories(cfg["_base"] / cfg.get("categories", "categories.yaml"))
-    if conversation is None:
-        return Planner(client, categories.names()).plan(request, validate_plan)
-    return Planner(client, categories.names()).plan(
-        request, lambda p: validate_plan(conversation.resolve(p)), context=conversation.context())
+    check = validate_plan if conversation is None else (lambda p: validate_plan(conversation.resolve(p)))
+    return Planner(client, categories.names()).plan(request, check, context=planner_context(cfg, conversation))
 
 
 def logged(cfg: dict, request: str, stage: str, fn):
@@ -203,15 +222,21 @@ def logged(cfg: dict, request: str, stage: str, fn):
         raise
 
 
-def run_once(cfg: dict, request: str, plan: dict, *, approver, reader=None, drafter=None, again: bool = False):
+def run_once(cfg: dict, request: str, plan: dict, *, approver, reader=None, drafter=None, again: bool = False,
+             thread: int = 0):
     """One run: fetch, run the plan, remember what happened, log it.
     Returns (result, outbox, ids of rules added by "approve always").
-    If it crashes, the error is written to the flow log and raised again."""
+    If it crashes, the error is written to the flow log and raised again.
+    `thread` is the Telegram topic a reminder set in this run goes back to."""
     return logged(cfg, request, "running",
-                  lambda: _run_once(cfg, request, plan, approver=approver, reader=reader, drafter=drafter, again=again))
+                  lambda: _run_once(cfg, request, plan, approver=approver, reader=reader, drafter=drafter, again=again,
+                                    thread=thread))
 
 
-def _run_once(cfg: dict, request: str, plan: dict, *, approver, reader, drafter, again: bool):
+_finish_lock = threading.Lock()  # parallel runs: one at a time writes rules and the log
+
+
+def _run_once(cfg: dict, request: str, plan: dict, *, approver, reader, drafter, again: bool, thread: int = 0):
     state = open_state(cfg)
     try:
         if again:
@@ -224,11 +249,13 @@ def _run_once(cfg: dict, request: str, plan: dict, *, approver, reader, drafter,
         host = make_host(cfg)
         result = Interpreter(policy=policy, store=store, reader=reader, drafter=drafter, outbox=outbox,
                              approver=approver, now=now, memory=state, mailbox=make_mailbox(cfg),
-                             host=host, server=server_for(cfg, host, client)).run(plan)
+                             host=host, server=server_for(cfg, host, client), files=files_for(cfg),
+                             thread=thread).run(plan)
         if hasattr(approver, "finish"):
             approver.finish()
         state.finish_items(result.fetched, result.failed, now)
-        added = finish_run(cfg, policy_before=policy, result=result, request=request, plan=plan)
+        with _finish_lock:
+            added = finish_run(cfg, policy_before=policy, result=result, request=request, plan=plan)
         return result, outbox, added
     finally:
         state.close()
@@ -372,12 +399,19 @@ def watch_command(cfg: dict, request: str, plan: dict, *, approver, every_minute
         sleep(every_minutes * 60)
 
 
-BOT_HELP = ("היי, אני Hester. כתוב לי בקשה על המייל שלך, למשל:\n"
+BOT_HELP = ("היי, אני Hester. כתוב לי בקשה, למשל:\n"
             "• מה הגיע היום?\n"
             "• תענה למיילים החדשים\n"
             "• מה קוד האבטחה מפייסבוק?\n"
-            "אפשר להמשיך משם: «תענה לשני», «תארכב את זה». /new מתחיל שיחה חדשה.\n"
+            "• תזכירי לי מחר ב-9 להתקשר לבנק\n"
+            "• תשמרי את השולחים של היום ב-contacts.json\n"
+            "אפשר להמשיך משם: «תענה לשני», «תארכב את זה». /new מתחיל שיחה חדשה, /reminders מראה תזכורות.\n"
+            "אפשר לשלוח כמה בקשות בלי לחכות: כל תשובה תגיע כתגובה להודעה שלה.\n"
             "על כל דבר שהכללים לא מתירים, אשאל אותך כאן לפני שהוא יוצא.")
+
+
+MAX_PARALLEL = 4  # requests that run at the same time; more wait their turn
+REMINDER_CHECK_SECONDS = 30
 
 
 def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=None, reader=None, drafter=None,
@@ -389,60 +423,153 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
     Privacy: summaries and reports are sent to Telegram, so mail content the
     owner asks about passes through Telegram's servers.
 
-    It is a conversation: follow-ups ("reply to the second one") work, because
-    the planner sees the owner's earlier messages and which emails they were
-    about (see agent/conversation.py). Small talk gets a fixed reply, no model."""
+    Sessions: every request runs in its own thread, so a long one (a server
+    task waiting for approvals) doesn't hold up the next. Its answer and its
+    questions reply to the message that started it. Each Telegram topic is
+    its own conversation (one conversation when the chat has no topics):
+    follow-ups ("reply to the second one") work, because the planner sees the
+    owner's earlier messages there and which emails they were about (see
+    agent/conversation.py). Small talk gets a fixed reply, no model.
+
+    Reminders are checked every REMINDER_CHECK_SECONDS and sent to the topic
+    they were set in."""
     if approver is None:
         approvals = cfg.get("approvals", {})
         if approvals.get("type") != "telegram":
             raise SystemExit("config: the bot needs approvals.type: telegram (run: python -m agent telegram setup)")
         approver = make_approver(cfg, interactive=False, reject_all=False)
     approver.listen_messages = True
-    conv = conversation if conversation is not None else Conversation()
+    approver.dispatched = True
+    conversations: dict[int, Conversation] = {}
+    if conversation is not None:
+        conversations[0] = conversation
     if plan_for is None:
         client = OpenRouterClient(ModelConfig(**cfg.get("models", {})))
-        plan_for = lambda request: make_plan(cfg, request, client, conversation=conv)  # noqa: E731
+        plan_for = lambda request, conv: make_plan(cfg, request, client, conversation=conv)  # noqa: E731
     try:  # the "/" menu in Telegram
         approver.call("setMyCommands", {"commands": [
             {"command": "new", "description": "שיחה חדשה"},
+            {"command": "reminders", "description": "התזכורות שלי"},
             {"command": "help", "description": "מה אפשר לבקש"},
         ]})
     except Exception:
         pass
-    handled = 0
-    failures = 0
-    while True:
-        updates, approver.inbox = approver.inbox, []
-        if not updates:
-            try:
-                updates = approver.poll(25)
-                failures = 0
-            except (OSError, TelegramError) as e:  # timeouts and dropped connections: wait, then try again
-                failures += 1
-                print(f"Telegram poll failed ({type(e).__name__}: {e}); retrying", file=sys.stderr)
-                sleep(min(60, 5 * failures))
-                continue
-        for text in approver.owner_requests(updates):
-            kind = small_talk(text)
-            if kind == "new":
-                conv.reset()
-            if kind or text.startswith("/"):
-                approver.say(SMALL_TALK.get(kind) or BOT_HELP)
-                continue
+
+    def work(msg: dict, conv: Conversation) -> None:
+        text, thread = msg["text"], msg["thread"]
+        with approver.replying(thread, msg.get("message_id")):
             try:
                 with approver.typing():  # "typing..." until the answer, instead of a "working on it" message
-                    plan = logged(cfg, text, "planning", lambda: conv.resolve(plan_for(text)))
+                    plan = logged(cfg, text, "planning", lambda: conv.resolve(plan_for(text, conv)))
                     result, outbox, added = run_once(cfg, text, plan, approver=approver, reader=reader,
-                                                     drafter=drafter)
+                                                     drafter=drafter, thread=thread)
                 conv.record(text, result)
                 lines = summary_lines(result, outbox, full=True)
                 lines += [f"נשמר כלל: {r}" for r in added]
                 approver.say("\n".join(lines))
             except Exception as e:
                 approver.say(f"נכשל: {type(e).__name__}: {e}")
-            handled += 1
-            if max_requests and handled >= max_requests:
+
+    pool = ThreadPoolExecutor(max_workers=MAX_PARALLEL, thread_name_prefix="request")
+    running: list = []
+    handled = 0
+    failures = 0
+    next_check = 0.0
+    try:
+        while True:
+            running = [f for f in running if not f.done()]
+            if max_requests and handled >= max_requests and not running:
                 return 0
+            if time.monotonic() >= next_check:
+                next_check = time.monotonic() + REMINDER_CHECK_SECONDS
+                try:
+                    deliver_reminders(cfg, approver)
+                except Exception as e:  # a reminder failing must not stop the bot
+                    print(f"reminders failed ({type(e).__name__}: {e})", file=sys.stderr)
+            updates, approver.inbox = approver.inbox, []
+            if not updates:
+                try:
+                    updates = approver.poll(1 if running and max_requests else 25)
+                    failures = 0
+                except (OSError, TelegramError) as e:  # timeouts and dropped connections: wait, then try again
+                    failures += 1
+                    print(f"Telegram poll failed ({type(e).__name__}: {e}); retrying", file=sys.stderr)
+                    sleep(min(60, 5 * failures))
+                    continue
+            messages = [u for u in updates if not approver.route(u)]  # button presses go to their question
+            for msg in approver.owner_messages(messages):
+                if max_requests and handled >= max_requests:
+                    continue
+                text, thread = msg["text"], msg["thread"]
+                conv = conversations.setdefault(thread, Conversation())
+                with approver.replying(thread):
+                    if bot_shortcut(cfg, approver, text, conv):
+                        continue
+                running.append(pool.submit(work, msg, conv))
+                handled += 1
+    finally:
+        pool.shutdown(wait=False)
+
+
+def bot_shortcut(cfg: dict, approver, text: str, conv: Conversation) -> bool:
+    """Answers that need no model: small talk, /new, /reminders, /cancel_<n>.
+    Returns True if the message was one of them."""
+    kind = small_talk(text)
+    if kind == "new":
+        conv.reset()
+    if kind:
+        approver.say(SMALL_TALK.get(kind) or BOT_HELP)
+        return True
+    if text.split("@")[0] == "/reminders":
+        approver.say(reminders_text(cfg))
+        return True
+    if text.startswith("/cancel_"):
+        n = text.split("@")[0].removeprefix("/cancel_")
+        state = open_state(cfg)
+        try:
+            ok = n.isdigit() and state.cancel_reminder(int(n))
+        finally:
+            state.close()
+        approver.say("התזכורת בוטלה." if ok else "לא מצאתי תזכורת כזו.")
+        return True
+    if text.startswith("/"):
+        approver.say(BOT_HELP)
+        return True
+    return False
+
+
+def reminders_text(cfg: dict) -> str:
+    state = open_state(cfg)
+    try:
+        waiting = state.reminders()
+    finally:
+        state.close()
+    if not waiting:
+        return "אין תזכורות. אפשר לבקש: «תזכירי לי מחר ב-9 להתקשר לבנק»."
+    lines = ["התזכורות שלך:"]
+    for r in waiting:
+        every = {"day": " (כל יום)", "week": " (כל שבוע)"}.get(r["every"] or "", "")
+        lines.append(f"• {r['due'].strftime('%d/%m %H:%M')}{every}: {r['text'][:200]}   ביטול: /cancel_{r['id']}")
+    return "\n".join(lines)
+
+
+def deliver_reminders(cfg: dict, approver, now: datetime | None = None) -> int:
+    """Send every reminder whose time came. Returns how many went out.
+    A reminder whose text came from an unverified sender carries a warning."""
+    now = now or config_now(cfg)
+    state = open_state(cfg)
+    sent = 0
+    try:
+        for r in state.due_reminders(now):
+            label = r["label"]
+            warn = ("\n⚠️ הטקסט הגיע ממייל של שולח לא מאומת: " + ", ".join(label.get("senders", []))
+                    if label.get("senders") and not label.get("sender_verified") else "")
+            approver.say(f"⏰ תזכורת: {r['text']}{warn}", thread=r["thread"])
+            state.reminder_done(r, now)
+            sent += 1
+    finally:
+        state.close()
+    return sent
 
 
 def make_approver(cfg: dict, *, interactive: bool, reject_all: bool):
@@ -605,7 +732,9 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
     sent_word = "drafted" if drafts else "sent"
     commands = [e for e in acts if e.get("sent") and e["action"] == "run_command"]
     tasks = [e for e in acts if e.get("sent") and e["action"] == "server_task"]
-    server_acts = ("run_command", "server_task")
+    reminders = [e for e in acts if e.get("sent") and e["action"] == "remind"]
+    written = [e for e in acts if e.get("sent") and e["action"] == "write_file"]
+    server_acts = ("run_command", "server_task", "remind", "write_file")
     sent = [e for e in acts if e.get("sent") and e["action"] not in MAILBOX_ACTIONS and e["action"] not in server_acts]
     tidied = [e for e in acts if e.get("sent") and e["action"] in MAILBOX_ACTIONS]
     blocked = [e for e in acts if e["verdict"] == "deny"]
@@ -617,7 +746,9 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
              f"failed {len(failed)} · done before {len(repeats)} · skipped {len(skipped)}"
              + (f" · mailbox changes {len(tidied)}" if tidied else "")
              + (f" · commands {len(commands) + sum(len(e.get('steps', [])) for e in tasks)}"
-                if commands or tasks else "")]
+                if commands or tasks else "")
+             + (f" · reminders {len(reminders)}" if reminders else "")
+             + (f" · files {len(written)}" if written else "")]
     if not full:
         return lines
     for title, group in ((sent_word, sent), ("blocked", blocked), ("not approved", waiting), ("failed", failed)):
@@ -627,6 +758,12 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
     for e in tidied:
         lines.append(f"  {_DONE_WORD[e['action']]:13} {', '.join(e['label'].get('senders', [])) or '-'}"
                      f"   {', '.join(e['targets'])}")
+    for e in reminders:
+        every = {"day": ", every day", "week": ", every week"}.get(e.get("every") or "", "")
+        lines.append(f"  reminder     {e['at'].replace('T', ' ')}{every}: {e.get('text', '')[:200]}"
+                     f"   (cancel: /cancel_{e['reminder']})")
+    for e in written:
+        lines.append(f"  file         {e.get('note', e.get('path', ''))}")
     for e in commands:
         lines.append(f"\n$ {e.get('command', '')}\n{e.get('output', '').rstrip()}"
                      + (f"\n(exit {e['exit']})" if e.get("exit") else ""))

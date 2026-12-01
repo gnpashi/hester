@@ -30,15 +30,22 @@ def reply_to_refs(refs):
 
 
 def run_bot(cfg, texts, plans, conv):  # noqa: F811
-    api = ChatBot([message(t) for t in texts])
+    """Requests run in parallel in the bot, so each follow-up is sent after the
+    answer to the one before, like a person reading the reply first."""
+    api = ChatBot([])
     asked = []
 
-    def plan_for(text):
+    def plan_for(text, c):
+        assert c is conv
         asked.append((text, conv.context()))
         return plans.pop(0)
 
-    bot_command(cfg, max_requests=len(plans), approver=TelegramApprover(call=api, chat_id=OWNER),
-                plan_for=plan_for, reader=ManifestReader(), drafter=LeakyDrafter(), conversation=conv)
+    approver = TelegramApprover(call=api, chat_id=OWNER)
+    for t in texts:
+        api.updates.append(message(t))
+        if not small_talk(t) and not t.startswith("/"):
+            bot_command(cfg, max_requests=1, approver=approver, plan_for=plan_for, reader=ManifestReader(),
+                        drafter=LeakyDrafter(), conversation=conv)
     return api, asked
 
 

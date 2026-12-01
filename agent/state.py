@@ -8,16 +8,22 @@ Two things are remembered, never mail content:
   * done actions: (action, destinations, source emails) that was sent, or that
     the owner rejected. A later run does not send the same reply twice and
     does not ask again about something already rejected.
+
+And the owner's reminders: when, the text, which chat thread, and the label
+summary of the text (so a reminder built from an email still carries the
+"unverified sender" warning when it goes off).
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 MAX_ATTEMPTS = 3
+MAX_REMINDERS = 100  # pending at once: a loop over emails can't flood the owner
+REPEATS = {"day": timedelta(days=1), "week": timedelta(weeks=1)}
 SENT = "sent"
 REJECTED = "rejected"
 
@@ -33,12 +39,16 @@ def action_key(action: str, targets: tuple[str, ...] | list[str], sources: froze
 class State:
     def __init__(self, path: str | Path) -> None:
         self.path = str(path)
-        self.db = sqlite3.connect(self.path)
+        self.db = sqlite3.connect(self.path, timeout=30)  # parallel sessions share the file
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS seen_items (item_id TEXT PRIMARY KEY, seen_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS failed_items (item_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS done_actions (
                 key TEXT PRIMARY KEY, status TEXT NOT NULL, at TEXT NOT NULL, run TEXT
+            );
+            CREATE TABLE IF NOT EXISTS reminders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, due TEXT NOT NULL, text TEXT NOT NULL,
+                every TEXT, thread INTEGER NOT NULL DEFAULT 0, label TEXT NOT NULL
             );
         """)
         self.db.commit()
@@ -81,3 +91,44 @@ class State:
         n = self.db.execute("DELETE FROM done_actions WHERE status = ?", (REJECTED,)).rowcount
         self.db.commit()
         return n
+
+
+    # ------------------------------------------------------------ reminders
+
+    def add_reminder(self, due: datetime, text: str, label: dict, every: str | None = None,
+                     thread: int = 0) -> int:
+        if every is not None and every not in REPEATS:
+            raise ValueError(f"every must be one of {sorted(REPEATS)}")
+        if len(self.reminders()) >= MAX_REMINDERS:
+            raise ValueError(f"there are already {MAX_REMINDERS} reminders waiting")
+        cur = self.db.execute("INSERT INTO reminders (due, text, every, thread, label) VALUES (?, ?, ?, ?, ?)",
+                              (due.isoformat(timespec="seconds"), text, every, thread,
+                               json.dumps(label, ensure_ascii=False)))
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    def reminders(self) -> list[dict]:
+        """Every waiting reminder, the soonest first."""
+        rows = self.db.execute("SELECT id, due, text, every, thread, label FROM reminders ORDER BY due, id")
+        return [{"id": r[0], "due": datetime.fromisoformat(r[1]), "text": r[2], "every": r[3], "thread": r[4],
+                 "label": json.loads(r[5])} for r in rows]
+
+    def due_reminders(self, now: datetime) -> list[dict]:
+        return [r for r in self.reminders() if r["due"] <= now]
+
+    def reminder_done(self, reminder: dict, now: datetime) -> None:
+        """After it went off: gone, or moved to its next time if it repeats."""
+        if reminder["every"] in REPEATS:
+            due = reminder["due"]
+            while due <= now:
+                due += REPEATS[reminder["every"]]
+            self.db.execute("UPDATE reminders SET due = ? WHERE id = ?", (due.isoformat(timespec="seconds"),
+                                                                         reminder["id"]))
+        else:
+            self.db.execute("DELETE FROM reminders WHERE id = ?", (reminder["id"],))
+        self.db.commit()
+
+    def cancel_reminder(self, reminder_id: int) -> bool:
+        n = self.db.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,)).rowcount
+        self.db.commit()
+        return n > 0

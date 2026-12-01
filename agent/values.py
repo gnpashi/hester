@@ -16,7 +16,7 @@ from .labels import Label
 
 @dataclass(frozen=True)
 class Value:
-    data: Any  # str | bool | int | None | list[Value] | dict[str, Value]
+    data: Any  # str | bool | int | float | None | list[Value] | dict[str, Value]
     label: Label
     item: Item | None = None  # set when this value is a whole source item
 
@@ -74,7 +74,7 @@ def render(value: Value) -> str:
         return ""
     if isinstance(data, bool):
         return "yes" if data else "no"
-    if isinstance(data, (str, int)):
+    if isinstance(data, (str, int, float)):
         return str(data)
     if isinstance(data, list):
         return "\n".join(render(v) for v in data)

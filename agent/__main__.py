@@ -21,6 +21,7 @@ from pathlib import Path
 
 import yaml
 
+from . import dotenv
 from .categories import load_categories
 from .connectors.eml import load_folder
 from .connectors.imap import ImapConfig, fetch_items
@@ -90,6 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
+    dotenv.load(cfg["_base"] / ".env")  # keys stay out of the config and out of git
     interactive = sys.stdin.isatty() and not args.reject_asks
     policy, store, outbox, model_cfg, now = build(cfg, interactive=interactive)
 

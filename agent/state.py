@@ -11,7 +11,13 @@ Two things are remembered, never mail content:
 
 And the owner's reminders: when, the text, which chat thread, and the label
 summary of the text (so a reminder built from an email still carries the
-"unverified sender" warning when it goes off).
+"unverified sender" warning when it goes off). A reminder with `request` set
+is a scheduled task: when it is due, its text runs as a request, as if the
+owner had typed it.
+
+And the owner's memory: short facts the owner asked the agent to remember.
+Only the owner's own words go in (agent/interpreter.py refuses anything that
+came from an email), because the planner reads them on every request.
 """
 
 from __future__ import annotations
@@ -24,6 +30,8 @@ from pathlib import Path
 MAX_ATTEMPTS = 3
 MAX_REMINDERS = 100  # pending at once: a loop over emails can't flood the owner
 REPEATS = {"day": timedelta(days=1), "week": timedelta(weeks=1)}
+MAX_FACTS = 200
+MAX_FACT_CHARS = 300
 SENT = "sent"
 REJECTED = "rejected"
 
@@ -50,7 +58,14 @@ class State:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, due TEXT NOT NULL, text TEXT NOT NULL,
                 every TEXT, thread INTEGER NOT NULL DEFAULT 0, label TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS memory (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, at TEXT NOT NULL
+            );
         """)
+        try:  # state files from before scheduled tasks
+            self.db.execute("ALTER TABLE reminders ADD COLUMN request INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # already there
         self.db.commit()
 
     def close(self) -> None:
@@ -96,22 +111,24 @@ class State:
     # ------------------------------------------------------------ reminders
 
     def add_reminder(self, due: datetime, text: str, label: dict, every: str | None = None,
-                     thread: int = 0) -> int:
+                     thread: int = 0, request: bool = False) -> int:
         if every is not None and every not in REPEATS:
             raise ValueError(f"every must be one of {sorted(REPEATS)}")
         if len(self.reminders()) >= MAX_REMINDERS:
             raise ValueError(f"there are already {MAX_REMINDERS} reminders waiting")
-        cur = self.db.execute("INSERT INTO reminders (due, text, every, thread, label) VALUES (?, ?, ?, ?, ?)",
+        cur = self.db.execute("INSERT INTO reminders (due, text, every, thread, label, request) "
+                              "VALUES (?, ?, ?, ?, ?, ?)",
                               (due.isoformat(timespec="seconds"), text, every, thread,
-                               json.dumps(label, ensure_ascii=False)))
+                               json.dumps(label, ensure_ascii=False), int(request)))
         self.db.commit()
         return int(cur.lastrowid)
 
     def reminders(self) -> list[dict]:
         """Every waiting reminder, the soonest first."""
-        rows = self.db.execute("SELECT id, due, text, every, thread, label FROM reminders ORDER BY due, id")
+        rows = self.db.execute("SELECT id, due, text, every, thread, label, request FROM reminders "
+                               "ORDER BY due, id")
         return [{"id": r[0], "due": datetime.fromisoformat(r[1]), "text": r[2], "every": r[3], "thread": r[4],
-                 "label": json.loads(r[5])} for r in rows]
+                 "label": json.loads(r[5]), "request": bool(r[6])} for r in rows]
 
     def due_reminders(self, now: datetime) -> list[dict]:
         return [r for r in self.reminders() if r["due"] <= now]
@@ -130,5 +147,32 @@ class State:
 
     def cancel_reminder(self, reminder_id: int) -> bool:
         n = self.db.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,)).rowcount
+        self.db.commit()
+        return n > 0
+
+    # ------------------------------------------------------------ memory
+
+    def add_fact(self, text: str, now: datetime) -> int:
+        text = " ".join(text.split())
+        if not text:
+            raise ValueError("there is nothing to remember")
+        if len(text) > MAX_FACT_CHARS:
+            raise ValueError(f"a fact can be at most {MAX_FACT_CHARS} characters")
+        if len(self.facts()) >= MAX_FACTS:
+            raise ValueError(f"memory is full ({MAX_FACTS} facts): forget some first")
+        for f in self.facts():
+            if f["text"] == text:
+                return f["id"]  # already remembered
+        cur = self.db.execute("INSERT INTO memory (text, at) VALUES (?, ?)", (text, now.isoformat(timespec="seconds")))
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    def facts(self) -> list[dict]:
+        """Every fact, the oldest first."""
+        return [{"id": r[0], "text": r[1], "at": r[2]}
+                for r in self.db.execute("SELECT id, text, at FROM memory ORDER BY id")]
+
+    def forget_fact(self, fact_id: int) -> bool:
+        n = self.db.execute("DELETE FROM memory WHERE id = ?", (fact_id,)).rowcount
         self.db.commit()
         return n > 0

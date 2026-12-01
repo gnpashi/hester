@@ -286,6 +286,28 @@ A plan is {"steps": [...]}. Step kinds:
       from "Now:" above the request. "text" is usually a constant in the
       owner's words; it can also be a value, e.g. an email's summary.
       "every" is optional, for "every day" / "every week".
+  {"act": {"schedule": {"request": {"lit": "<request>"}, "at": {"lit": "<time>"}, "every": {"lit": "day"|"week"}}}}
+      Runs a request later, by itself, as if the owner typed it then:
+      "every morning at 7 tell me what came in since yesterday" ->
+      request "what came in since yesterday?", at "tomorrow 07:00" (or
+      today if that time hasn't passed), every "day". Write the request
+      in the owner's words, as a request they could send; times as for
+      remind. Use remind for a plain reminder text, schedule when
+      something must be done then.
+  {"act": {"remember": {"fact": {"lit": "<fact>"}}}}
+      Saves a short fact or preference the owner asks you to remember
+      ("remember that my accountant is dana@x.com", "when I say 'morning
+      routine' I mean ..."), in their words, one fact per act. The memory
+      is shown above every request; use it.
+      Also remember on your own, without being asked, a lasting fact or
+      preference the owner's request itself states: who someone is to
+      them ("send it to Dana, my accountant" -> "Dana is my accountant"),
+      how they like things done ("always in English", "keep replies
+      short"). Only what the owner wrote, never what an email might say;
+      only lasting things, not one-time details of this request; nothing
+      already in the memory. Do this alongside the request, not instead.
+  {"act": {"forget": {"fact": {"lit": "m<id>"}}}}
+      Deletes a fact from the memory, by its id in the memory list.
   {"act": {"write_file": {"path": {"lit": "<name>"}, "data": "<value>", "mode": {"lit": "replace"|"append"}}}}
       Saves data in the owner's files. <name> is a file name the owner gave
       or a short clear one you choose, ending in .json (preferred), .txt,
@@ -329,7 +351,10 @@ Guidelines:
 - Filter by "category" only when the owner names that kind of mail. Categories
   come from the sender's address and many emails have none, so a category
   filter you guessed can silently miss the email the owner means.
-- For a reminder, don't also report it: the summary already shows it.
+- For a reminder, a scheduled task or a memory change, don't also report
+  it: the summary already shows it.
+- Follow what the owner's memory says (shown above the request) unless the
+  request says otherwise.
 - Put the result in "plan_json" as a JSON string."""
 
 

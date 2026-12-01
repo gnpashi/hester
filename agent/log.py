@@ -17,8 +17,8 @@ from typing import Iterator
 from .interpreter import RunResult
 
 _ACT_FIELDS = ("action", "targets", "verdict", "approval", "rule_ids", "sent", "error", "reason", "label",
-               "previous", "command", "exit", "task", "steps", "reminder", "at", "every", "path")
-# commands and reminder times, never command output, reminder text or file content
+               "previous", "command", "exit", "task", "steps", "reminder", "at", "every", "path", "fact")
+# commands and reminder times, never command output, reminder text, memory text or file content
 
 
 def write_run(path: str | Path, *, request: str, plan: dict, result: RunResult,

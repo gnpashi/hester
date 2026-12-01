@@ -177,11 +177,13 @@ _STEP_KINDS = ("fetch", "extract", "draft", "read", "if", "for_each", "act", "re
 _ACT_FIELDS = {"send_email": {"to", "body", "subject", "in_reply_to"}, "write_app": {"app", "data"},
                "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"},
                "run_command": {"command"}, "server_task": {"task"},
-               "remind": {"at", "text", "every"}, "write_file": {"path", "data", "mode"}}
+               "remind": {"at", "text", "every"}, "write_file": {"path", "data", "mode"},
+               "remember": {"fact"}, "forget": {"fact"}, "schedule": {"request", "at", "every"}}
 _ACT_REQUIRED = {"send_email": {"to", "body"}, "write_app": {"app", "data"},
                  "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"},
                  "run_command": {"command"}, "server_task": {"task"},
-                 "remind": {"at", "text"}, "write_file": {"path", "data"}}
+                 "remind": {"at", "text"}, "write_file": {"path", "data"},
+                 "remember": {"fact"}, "forget": {"fact"}, "schedule": {"request", "at"}}
 MAX_COMMAND_CHARS = 2000
 _SERVER_ACTIONS = frozenset({"run_command", "server_task"})
 # A server command is the most powerful action there is, so three locks:
@@ -198,12 +200,30 @@ _SERVER_ACTIONS = frozenset({"run_command", "server_task"})
 # writing email data to a file is routed like any other action.
 REPEAT_EVERY = ("day", "week")
 MAX_REMINDER_DAYS = 400
+# Memory and scheduled tasks are instructions to the agent itself: the planner
+# reads the memory on every request, and a scheduled request runs later as if
+# the owner had typed it. So both take only the owner's own words: a constant
+# in the plan (never a reference), and not inside a loop or an "if" over
+# emails. Otherwise an email could plant a lasting instruction.
+_OWNER_ONLY = {"remember": "fact", "schedule": "request"}
+MAX_REQUEST_CHARS = 1000
 
 
 def _lit_str(args: dict, key: str) -> str | None:
     v = args.get(key)
     if isinstance(v, dict) and set(v) == {"lit"} and isinstance(v["lit"], str) and v["lit"].strip():
         return v["lit"]
+    return None
+
+
+def _fact_id(x: Any) -> int | None:
+    """"m3", "3" or 3 -> 3."""
+    if isinstance(x, bool):
+        return None
+    if isinstance(x, int):
+        return x if x > 0 else None
+    if isinstance(x, str) and re.fullmatch(r"m?\d{1,9}", x.strip()):
+        return int(x.strip().lstrip("m")) or None
     return None
 
 
@@ -311,11 +331,18 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
                 if not (isinstance(cmd, dict) and set(cmd) == {"lit"} and isinstance(cmd["lit"], str)
                         and cmd["lit"].strip() and len(cmd["lit"]) <= MAX_COMMAND_CHARS):
                     raise PlanError(f'{action} takes fixed text: {{"{field_name}": {{"lit": "..."}}}}')
-            if action == "remind":
+            if action in ("remind", "schedule"):
                 if _lit_str(args, "at") is None:
-                    raise PlanError('remind takes a fixed time: {"at": {"lit": "tomorrow 09:00"}}')
+                    raise PlanError(f'{action} takes a fixed time: {{"at": {{"lit": "tomorrow 09:00"}}}}')
                 if "every" in args and _lit_str(args, "every") not in REPEAT_EVERY:
-                    raise PlanError('remind "every" is {"lit": "day"} or {"lit": "week"}')
+                    raise PlanError(f'{action} "every" is {{"lit": "day"}} or {{"lit": "week"}}')
+            if action in _OWNER_ONLY and _lit_str(args, _OWNER_ONLY[action]) is None:
+                raise PlanError(f'{action} takes the owner\'s words as a constant: '
+                                f'{{"{_OWNER_ONLY[action]}": {{"lit": "..."}}}}')
+            if action == "forget":
+                f = args["fact"]
+                if not (isinstance(f, dict) and set(f) == {"lit"} and _fact_id(f["lit"]) is not None):
+                    raise PlanError('forget takes a memory id: {"fact": {"lit": "m3"}}')
             if action == "write_file":
                 if _lit_str(args, "path") is None:
                     raise PlanError('write_file takes a fixed file name: {"path": {"lit": "contacts.json"}}')
@@ -544,8 +571,11 @@ class Interpreter:
         label = Label.union(pc, *(deep_label(v) for v in operands.values()))
 
         event = {"type": "act", "action": action, "label": label.to_dict()}
-        if action == "remind":
-            self._remind(operands, label, event)
+        if action in ("remind", "schedule"):
+            self._remind(operands, label, event, request=action == "schedule")
+            return
+        if action in ("remember", "forget"):
+            self._memory(action, operands, label, event)
             return
         try:
             if action == "send_email":
@@ -673,29 +703,60 @@ class Interpreter:
         self._events.append({**event, "verdict": verdict, "approval": approval,
                              "rule_ids": rule_ids, "sent": True})
 
-    def _remind(self, operands: dict, label: Label, event: dict) -> None:
+    def _remind(self, operands: dict, label: Label, event: dict, request: bool = False) -> None:
         """A reminder goes only to the owner, so it is not routed. Its time is
         a constant the plan wrote; its text may come from an email, and then
-        the warning about the sender goes with it."""
+        the warning about the sender goes with it.
+
+        A scheduled task (`request`) is the same, but its text runs as a
+        request when it is due, so it must be the owner's own words."""
         event["targets"] = ["owner"]
         try:
             if self.memory is None:
                 raise ValueError("reminders need the state file")
+            if request and label.sources:
+                raise ValueError("a scheduled task can only be the owner's own words, not something from an email")
             at = self._time(render(operands["at"]))
             if at < self.now - timedelta(minutes=1):
                 raise ValueError(f"that time has passed: {at.isoformat(timespec='minutes')}")
             if at > self.now + timedelta(days=MAX_REMINDER_DAYS):
                 raise ValueError("a reminder can be at most a year ahead")
-            text = render(operands["text"]).strip()[:1000]
+            text = render(operands["request" if request else "text"]).strip()
+            if request and len(text) > MAX_REQUEST_CHARS:
+                raise ValueError(f"a scheduled request can be at most {MAX_REQUEST_CHARS} characters")
+            text = text[:1000]
             if not text:
                 raise ValueError("a reminder needs text")
             every = render(operands["every"]) if "every" in operands else None
-            rid = self.memory.add_reminder(at, text, label.to_dict(), every, self.thread)
+            rid = self.memory.add_reminder(at, text, label.to_dict(), every, self.thread, request=request)
         except (ValueError, _Abort) as e:
             self._events.append({**event, "verdict": DENY, "rule_ids": [], "reason": str(e)})
             return
         self._events.append({**event, "verdict": ALLOW, "rule_ids": [], "sent": True, "reminder": rid,
                              "at": at.isoformat(timespec="minutes"), "every": every, "text": text})
+
+    def _memory(self, action: str, operands: dict, label: Label, event: dict) -> None:
+        """Remember or forget a fact about the owner. Not routed (nothing
+        leaves), but only the owner's own words: the planner reads the memory
+        on every later request, so an email must never write to it."""
+        event["targets"] = ["memory"]
+        try:
+            if self.memory is None:
+                raise ValueError("memory needs the state file")
+            if label.sources:
+                raise ValueError("only the owner's own words can be remembered, not something from an email")
+            if action == "remember":
+                fid = self.memory.add_fact(render(operands["fact"]), self.now)
+                extra = {"fact": fid, "text": " ".join(render(operands["fact"]).split())}
+            else:
+                fid = _fact_id(operands["fact"].data)
+                if fid is None or not self.memory.forget_fact(fid):
+                    raise ValueError(f"there is no memory m{fid}")
+                extra = {"fact": fid}
+        except (ValueError, _Abort) as e:
+            self._events.append({**event, "verdict": DENY, "rule_ids": [], "reason": str(e)})
+            return
+        self._events.append({**event, "verdict": ALLOW, "rule_ids": [], "sent": True, **extra})
 
     # -------------------------------------------------------------- values
 

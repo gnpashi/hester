@@ -192,10 +192,22 @@ def files_for(cfg: dict) -> Files:
 
 def planner_context(cfg: dict, conversation=None) -> str:
     """What the planner may know besides the request: the time (for
-    reminders), the names of the owner's files, and the conversation so far.
+    reminders), the owner's memory and scheduled tasks (the owner's own words
+    only), the names of the owner's files, and the conversation so far.
     Never any email content."""
     now = config_now(cfg)
     lines = [f"Now: {now.isoformat(timespec='minutes')} ({now.strftime('%A')})"]
+    state = open_state(cfg)
+    try:
+        facts, tasks = state.facts(), [r for r in state.reminders() if r["request"]]
+    finally:
+        state.close()
+    if facts:
+        lines.append("The owner asked you to remember:\n" + "\n".join(f"  m{f['id']}: {f['text']}" for f in facts))
+    if tasks:
+        lines.append("Scheduled tasks:\n" + "\n".join(
+            f"  {r['due'].isoformat(timespec='minutes')}" + (f" every {r['every']}" if r["every"] else "")
+            + f": {r['text']}" for r in tasks))
     names = files_for(cfg).names()
     if names:
         lines.append("The owner's files: " + ", ".join(names[:50]) + (" ..." if len(names) > 50 else ""))
@@ -405,7 +417,10 @@ BOT_HELP = ("היי, אני Hester. כתוב לי בקשה, למשל:\n"
             "• מה קוד האבטחה מפייסבוק?\n"
             "• תזכירי לי מחר ב-9 להתקשר לבנק\n"
             "• תשמרי את השולחים של היום ב-contacts.json\n"
-            "אפשר להמשיך משם: «תענה לשני», «תארכב את זה». /new מתחיל שיחה חדשה, /reminders מראה תזכורות.\n"
+            "• כל בוקר ב-7 תגידי לי מה הגיע מאתמול\n"
+            "• תזכרי שרואת החשבון שלי היא dana@example.com\n"
+            "אפשר להמשיך משם: «תענה לשני», «תארכב את זה». /new מתחיל שיחה חדשה, "
+            "/reminders מראה תזכורות ומשימות מתוזמנות, /memory מראה מה אני זוכרת.\n"
             "אפשר לשלוח כמה בקשות בלי לחכות: כל תשובה תגיע כתגובה להודעה שלה.\n"
             "על כל דבר שהכללים לא מתירים, אשאל אותך כאן לפני שהוא יוצא.")
 
@@ -449,7 +464,8 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
     try:  # the "/" menu in Telegram
         approver.call("setMyCommands", {"commands": [
             {"command": "new", "description": "שיחה חדשה"},
-            {"command": "reminders", "description": "התזכורות שלי"},
+            {"command": "reminders", "description": "תזכורות ומשימות מתוזמנות"},
+            {"command": "memory", "description": "מה Hester זוכרת"},
             {"command": "help", "description": "מה אפשר לבקש"},
         ]})
     except Exception:
@@ -482,8 +498,12 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
                 return 0
             if time.monotonic() >= next_check:
                 next_check = time.monotonic() + REMINDER_CHECK_SECONDS
+
+                def scheduled(text: str, thread: int) -> None:  # runs like a request the owner typed
+                    conv = conversations.setdefault(thread, Conversation())
+                    running.append(pool.submit(work, {"text": text, "thread": thread, "message_id": None}, conv))
                 try:
-                    deliver_reminders(cfg, approver)
+                    deliver_reminders(cfg, approver, run=scheduled)
                 except Exception as e:  # a reminder failing must not stop the bot
                     print(f"reminders failed ({type(e).__name__}: {e})", file=sys.stderr)
             updates, approver.inbox = approver.inbox, []
@@ -512,8 +532,8 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
 
 
 def bot_shortcut(cfg: dict, approver, text: str, conv: Conversation) -> bool:
-    """Answers that need no model: small talk, /new, /reminders, /cancel_<n>.
-    Returns True if the message was one of them."""
+    """Answers that need no model: small talk, /new, /reminders, /cancel_<n>,
+    /memory, /forget_<n>. Returns True if the message was one of them."""
     kind = small_talk(text)
     if kind == "new":
         conv.reset()
@@ -530,7 +550,19 @@ def bot_shortcut(cfg: dict, approver, text: str, conv: Conversation) -> bool:
             ok = n.isdigit() and state.cancel_reminder(int(n))
         finally:
             state.close()
-        approver.say("התזכורת בוטלה." if ok else "לא מצאתי תזכורת כזו.")
+        approver.say("בוטל." if ok else "לא מצאתי תזכורת או משימה כזו.")
+        return True
+    if text.split("@")[0] == "/memory":
+        approver.say(memory_text(cfg))
+        return True
+    if text.startswith("/forget_"):
+        n = text.split("@")[0].removeprefix("/forget_")
+        state = open_state(cfg)
+        try:
+            ok = n.isdigit() and state.forget_fact(int(n))
+        finally:
+            state.close()
+        approver.say("שכחתי." if ok else "לא מצאתי דבר כזה בזיכרון.")
         return True
     if text.startswith("/"):
         approver.say(BOT_HELP)
@@ -545,17 +577,36 @@ def reminders_text(cfg: dict) -> str:
     finally:
         state.close()
     if not waiting:
-        return "אין תזכורות. אפשר לבקש: «תזכירי לי מחר ב-9 להתקשר לבנק»."
-    lines = ["התזכורות שלך:"]
-    for r in waiting:
-        every = {"day": " (כל יום)", "week": " (כל שבוע)"}.get(r["every"] or "", "")
-        lines.append(f"• {r['due'].strftime('%d/%m %H:%M')}{every}: {r['text'][:200]}   ביטול: /cancel_{r['id']}")
+        return ("אין תזכורות. אפשר לבקש: «תזכירי לי מחר ב-9 להתקשר לבנק», "
+                "או משימה: «כל בוקר ב-7 תגידי לי מה הגיע מאתמול».")
+    lines = []
+    for title, group in (("התזכורות שלך:", [r for r in waiting if not r["request"]]),
+                         ("משימות מתוזמנות:", [r for r in waiting if r["request"]])):
+        if group:
+            lines.append(title)
+        for r in group:
+            every = {"day": " (כל יום)", "week": " (כל שבוע)"}.get(r["every"] or "", "")
+            lines.append(f"• {r['due'].strftime('%d/%m %H:%M')}{every}: {r['text'][:200]}   "
+                         f"ביטול: /cancel_{r['id']}")
     return "\n".join(lines)
 
 
-def deliver_reminders(cfg: dict, approver, now: datetime | None = None) -> int:
+def memory_text(cfg: dict) -> str:
+    state = open_state(cfg)
+    try:
+        facts = state.facts()
+    finally:
+        state.close()
+    if not facts:
+        return "הזיכרון ריק. אפשר לבקש: «תזכרי שרואת החשבון שלי היא dana@example.com»."
+    return "מה שביקשת שאזכור:\n" + "\n".join(f"• {f['text']}   שכחי: /forget_{f['id']}" for f in facts)
+
+
+def deliver_reminders(cfg: dict, approver, now: datetime | None = None, run=None) -> int:
     """Send every reminder whose time came. Returns how many went out.
-    A reminder whose text came from an unverified sender carries a warning."""
+    A reminder whose text came from an unverified sender carries a warning.
+    A scheduled task is handed to `run(text, thread)` (the bot runs it as a
+    request); without `run` it is only announced."""
     now = now or config_now(cfg)
     state = open_state(cfg)
     sent = 0
@@ -564,6 +615,13 @@ def deliver_reminders(cfg: dict, approver, now: datetime | None = None) -> int:
             label = r["label"]
             warn = ("\n⚠️ הטקסט הגיע ממייל של שולח לא מאומת: " + ", ".join(label.get("senders", []))
                     if label.get("senders") and not label.get("sender_verified") else "")
+            if r["request"]:
+                approver.say(f"🗓 משימה מתוזמנת: {r['text']}", thread=r["thread"])
+                state.reminder_done(r, now)  # before it runs: a failing task must not repeat every 30 s
+                if run is not None:
+                    run(r["text"], r["thread"])
+                sent += 1
+                continue
             approver.say(f"⏰ תזכורת: {r['text']}{warn}", thread=r["thread"])
             state.reminder_done(r, now)
             sent += 1
@@ -732,9 +790,10 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
     sent_word = "drafted" if drafts else "sent"
     commands = [e for e in acts if e.get("sent") and e["action"] == "run_command"]
     tasks = [e for e in acts if e.get("sent") and e["action"] == "server_task"]
-    reminders = [e for e in acts if e.get("sent") and e["action"] == "remind"]
+    reminders = [e for e in acts if e.get("sent") and e["action"] in ("remind", "schedule")]
     written = [e for e in acts if e.get("sent") and e["action"] == "write_file"]
-    server_acts = ("run_command", "server_task", "remind", "write_file")
+    remembered = [e for e in acts if e.get("sent") and e["action"] in ("remember", "forget")]
+    server_acts = ("run_command", "server_task", "remind", "write_file", "schedule", "remember", "forget")
     sent = [e for e in acts if e.get("sent") and e["action"] not in MAILBOX_ACTIONS and e["action"] not in server_acts]
     tidied = [e for e in acts if e.get("sent") and e["action"] in MAILBOX_ACTIONS]
     blocked = [e for e in acts if e["verdict"] == "deny"]
@@ -748,7 +807,8 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
              + (f" · commands {len(commands) + sum(len(e.get('steps', [])) for e in tasks)}"
                 if commands or tasks else "")
              + (f" · reminders {len(reminders)}" if reminders else "")
-             + (f" · files {len(written)}" if written else "")]
+             + (f" · files {len(written)}" if written else "")
+             + (f" · memory {len(remembered)}" if remembered else "")]
     if not full:
         return lines
     for title, group in ((sent_word, sent), ("blocked", blocked), ("not approved", waiting), ("failed", failed)):
@@ -760,8 +820,14 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
                      f"   {', '.join(e['targets'])}")
     for e in reminders:
         every = {"day": ", every day", "week": ", every week"}.get(e.get("every") or "", "")
-        lines.append(f"  reminder     {e['at'].replace('T', ' ')}{every}: {e.get('text', '')[:200]}"
+        what = "scheduled" if e["action"] == "schedule" else "reminder"
+        lines.append(f"  {what:12} {e['at'].replace('T', ' ')}{every}: {e.get('text', '')[:200]}"
                      f"   (cancel: /cancel_{e['reminder']})")
+    for e in remembered:
+        if e["action"] == "remember":
+            lines.append(f"  remembered   {e.get('text', '')[:200]}   (forget: /forget_{e['fact']})")
+        else:
+            lines.append(f"  forgot       m{e['fact']}")
     for e in written:
         lines.append(f"  file         {e.get('note', e.get('path', ''))}")
     for e in commands:

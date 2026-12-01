@@ -93,7 +93,7 @@ def test_reminders_can_be_listed_and_cancelled_in_the_bot(cfg):  # noqa: F811
     bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
                 plan_for=lambda t, c: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
     assert "call the bank" in api.said[0] and f"/cancel_{rid}" in api.said[0]
-    assert api.said[1] == "התזכורת בוטלה." and state.reminders() == []
+    assert api.said[1] == "בוטל." and state.reminders() == []
 
 
 # ------------------------------------------------------------ files

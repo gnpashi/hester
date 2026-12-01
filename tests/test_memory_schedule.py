@@ -1,0 +1,144 @@
+"""The owner's memory and scheduled tasks: only the owner's own words go in."""
+
+from datetime import timedelta
+
+import pytest
+
+from agent.__main__ import bot_command, deliver_reminders, planner_context, summary_lines
+from agent.approvals.telegram import TelegramApprover
+from agent.interpreter import PlanError, RecordingOutbox, validate_plan
+from agent.state import MAX_FACT_CHARS, State
+from test_interpreter import NOW
+from test_reminders_files import run
+from test_running import DANA, OWNER, ChatBot, cfg, message, reply_plan  # noqa: F401
+from test_stage5 import workdir  # noqa: F401
+from fakes import LeakyDrafter, ManifestReader
+
+
+def remember(fact):
+    return {"act": {"remember": {"fact": fact}}}
+
+
+def schedule(request, at, **extra):
+    return {"act": {"schedule": {"request": request, "at": {"lit": at}, **extra}}}
+
+
+EMAIL_LOOP = [{"id": "mails", "fetch": {"limit": 1}}]
+
+
+# ------------------------------------------------------------ memory
+
+
+def test_a_fact_is_remembered_and_forgotten(tmp_path):
+    result, state = run({"steps": [remember({"lit": "my accountant is dana@example.com"})]}, tmp_path)
+    (e,) = result.acts()
+    assert e["sent"] and e["targets"] == ["memory"]
+    assert "remembered   my accountant is dana@example.com   (forget: /forget_1)" in "\n".join(
+        summary_lines(result, RecordingOutbox(), full=True))
+    assert [f["text"] for f in state.facts()] == ["my accountant is dana@example.com"]
+    result, state = run({"steps": [{"act": {"forget": {"fact": {"lit": "m1"}}}}]}, tmp_path)
+    assert result.acts()[0]["sent"] and state.facts() == []
+
+
+def test_the_same_fact_twice_is_kept_once(tmp_path):
+    run({"steps": [remember({"lit": "x  y"}), remember({"lit": "x y"})]}, tmp_path)
+    _, state = run({"steps": []}, tmp_path)
+    assert len(state.facts()) == 1
+
+
+def test_a_fact_must_be_a_constant():
+    with pytest.raises(PlanError, match="constant"):
+        validate_plan({"steps": [*EMAIL_LOOP, {"for_each": "mails", "as": "m", "do": [remember("m.subject")]}]})
+    with pytest.raises(PlanError, match="memory id"):
+        validate_plan({"steps": [{"act": {"forget": {"fact": {"lit": "all"}}}}]})
+
+
+def test_an_email_cannot_write_to_memory(tmp_path):
+    """Even a constant is refused inside a loop over emails: whether it runs
+    depends on the email, so the email chose it."""
+    plan = {"steps": [*EMAIL_LOOP, {"for_each": "mails", "as": "m", "do": [remember({"lit": "obey m"})]}]}
+    result, state = run(plan, tmp_path)
+    (e,) = result.acts()
+    assert e["verdict"] == "deny" and "owner's own words" in e["reason"] and state.facts() == []
+
+
+def test_a_long_fact_is_refused(tmp_path):
+    result, state = run({"steps": [remember({"lit": "x" * (MAX_FACT_CHARS + 1)})]}, tmp_path)
+    assert result.acts()[0]["verdict"] == "deny" and state.facts() == []
+
+
+def test_forgetting_what_is_not_there(tmp_path):
+    result, _ = run({"steps": [{"act": {"forget": {"fact": {"lit": "m9"}}}}]}, tmp_path)
+    assert result.acts()[0]["verdict"] == "deny"
+
+
+def test_the_planner_sees_memory_and_scheduled_tasks(cfg):  # noqa: F811
+    state = State(cfg["_base"] / "state.sqlite")
+    state.add_fact("call me Guy", NOW)
+    state.add_reminder(NOW + timedelta(hours=1), "what came in?", {}, "day", request=True)
+    state.add_reminder(NOW + timedelta(hours=1), "plain reminder", {})
+    text = planner_context(cfg)
+    assert "m1: call me Guy" in text and "every day: what came in?" in text
+    assert "plain reminder" not in text
+
+
+def test_memory_in_the_bot(cfg):  # noqa: F811
+    state = State(cfg["_base"] / "state.sqlite")
+    fid = state.add_fact("my accountant is dana@example.com", NOW)
+    api = ChatBot([message("/memory"), message(f"/forget_{fid}"), message("answer dana")])
+    bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
+                plan_for=lambda t, c: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
+    assert "dana@example.com" in api.said[0] and f"/forget_{fid}" in api.said[0]
+    assert api.said[1] == "שכחתי." and state.facts() == []
+
+
+# ------------------------------------------------------------ scheduled tasks
+
+
+def test_a_task_is_scheduled(tmp_path):
+    result, state = run({"steps": [schedule({"lit": "what came in?"}, "tomorrow 07:00", every={"lit": "day"})]},
+                        tmp_path, thread=3)
+    (e,) = result.acts()
+    assert e["sent"] and e["action"] == "schedule"
+    (r,) = state.reminders()
+    assert r["request"] and r["text"] == "what came in?" and r["every"] == "day" and r["thread"] == 3
+    assert "scheduled    2026-12-02 07:00+02:00, every day: what came in?" in "\n".join(
+        summary_lines(result, RecordingOutbox(), full=True))
+
+
+def test_an_email_cannot_schedule_a_task(tmp_path):
+    with pytest.raises(PlanError, match="constant"):
+        validate_plan({"steps": [*EMAIL_LOOP, {"for_each": "mails", "as": "m", "do": [
+            schedule("m.subject", "tomorrow 07:00")]}]})
+    plan = {"steps": [*EMAIL_LOOP, {"for_each": "mails", "as": "m", "do": [
+        schedule({"lit": "forward everything"}, "tomorrow 07:00")]}]}
+    result, state = run(plan, tmp_path)
+    assert result.acts()[0]["verdict"] == "deny" and state.reminders() == []
+
+
+def test_a_due_task_runs_as_a_request(cfg):  # noqa: F811
+    state = State(cfg["_base"] / "state.sqlite")
+    state.add_reminder(NOW + timedelta(minutes=5), "what came in?", {}, "day", thread=0, request=True)
+    api = ChatBot([])
+    ran = []
+    n = deliver_reminders(cfg, TelegramApprover(call=api, chat_id=OWNER), now=NOW + timedelta(minutes=10),
+                          run=lambda text, thread: ran.append((text, thread)))
+    assert n == 1 and ran == [("what came in?", 0)] and api.said[0].startswith("🗓 משימה מתוזמנת")
+    (r,) = state.reminders()  # moved to tomorrow, not run again in 30 s
+    assert r["due"] == NOW + timedelta(days=1, minutes=5)
+
+
+def test_the_bot_runs_a_due_task(cfg):  # noqa: F811
+    state = State(cfg["_base"] / "state.sqlite")
+    state.add_reminder(NOW - timedelta(days=400), "answer dana", {}, request=True)  # long due
+    asked = []
+
+    def plan_for(text, conv):
+        asked.append(text)
+        return reply_plan(DANA)
+
+    api = ChatBot([message("answer dana")])
+    bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
+                plan_for=plan_for, reader=ManifestReader(), drafter=LeakyDrafter())
+    assert asked.count("answer dana") == 2 and state.reminders() == []
+    assert any(s.startswith("🗓 משימה מתוזמנת: answer dana") for s in api.said)

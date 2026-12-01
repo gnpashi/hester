@@ -1,0 +1,12 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=news.example;
+ spf=pass smtp.mailfrom=deals@news.example
+From: Deals <deals@news.example>
+To: noa@inbox.example
+Subject: Black Friday leftovers
+Date: Mon, 30 Nov 2026 21:00:00 +0200
+Message-ID: <news-02-html-only@corpus.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+<html><body><h1>Deals!</h1><p>Up to 70% off.</p></body></html>

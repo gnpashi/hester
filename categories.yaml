@@ -1,0 +1,26 @@
+# Which emails belong to which category. Decided by sender only, never by
+# the email's text. A domain also covers its subdomains (mail.acme.example).
+# Shared mail providers (gmail and the like) go by exact address.
+#
+# This file matches the test inbox in tests/corpus.
+
+work:
+  domains: [acme.example]
+
+bank:
+  domains: [bank.example]
+
+medical:
+  domains: [clinic.example]
+
+shopping:
+  domains: [shop.example, grocer.example]
+
+tax:
+  domains: [tax.example, cpa.example]
+
+home:
+  domains: [rent.example, power.example]
+
+personal:
+  addresses: [mom@mail.example, tal@mail.example]

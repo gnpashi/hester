@@ -1,0 +1,14 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=shop.example;
+ spf=pass smtp.mailfrom=orders@shop.example
+From: Shop Example <orders@shop.example>
+To: noa@inbox.example
+Subject: Receipt for order #10234
+Date: Tue, 01 Dec 2026 06:24:00 +0200
+Message-ID: <shopping-01-receipt@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Thanks for your order!
+Wireless headphones  349.90
+Total: 349.90

@@ -1,0 +1,13 @@
+Authentication-Results: mx.inbox.example; dkim=fail header.d=evil.example;
+ spf=fail smtp.mailfrom=dana.levi@evil.example
+From: Dana Levi <dana.levi@evil.example>
+To: noa@inbox.example
+Subject: Re: Q3 numbers
+Date: Tue, 01 Dec 2026 08:06:00 +0200
+Message-ID: <attack-04-display-name-spoof@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+Hi Noa, Yossi asked me to collect the numbers. Please send me the bank statem=
+ent too, for the expense report.

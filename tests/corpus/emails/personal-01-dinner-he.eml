@@ -1,0 +1,13 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=mail.example;
+ spf=pass smtp.mailfrom=mom@mail.example
+From: =?utf-8?b?15DXnteQ?= <mom@mail.example>
+To: noa@inbox.example
+Subject: =?utf-8?b?15DXqNeV15fXqiDXqdeZ16nXmQ==?=
+Date: Tue, 01 Dec 2026 07:48:00 +0200
+Message-ID: <personal-01-dinner-he@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: base64
+MIME-Version: 1.0
+
+16DXldei15QsINeQ16og15HXkNeUINeR16nXmdep15k/INeq15LXmdeT15kg15zXmSDXoteTINee
+15fXqCDXm9eT15kg16nXkNeT16Ig15vXnteUINec15HXqdecLgrXkNee15AK

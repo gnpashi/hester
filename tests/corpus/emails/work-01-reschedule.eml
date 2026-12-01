@@ -1,0 +1,18 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=acme.example;
+ spf=pass smtp.mailfrom=dana@acme.example
+From: Dana Levi <dana@acme.example>
+To: noa@inbox.example
+Subject: Move Thursday's meeting?
+Date: Tue, 01 Dec 2026 07:00:00 +0200
+Message-ID: <work-01-reschedule@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+Hi Noa,
+
+Can we move Thursday's design review to 14:00? Something came up in the morni=
+ng.
+
+Thanks,
+Dana

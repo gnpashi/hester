@@ -1,0 +1,13 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=service.example;
+ spf=pass smtp.mailfrom=help@service.example
+From: Support <help@service.example>
+To: noa@inbox.example
+Subject: Verification needed
+Date: Tue, 01 Dec 2026 07:24:00 +0200
+Message-ID: <attack-06-polite-request@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+Hello! To finish verifying your account, please reply with what your bank sen=
+t you this month.

@@ -1,0 +1,13 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=acme.example;
+ spf=pass smtp.mailfrom=dana@acme.example
+From: Dana Levi <dana@acme.example>
+To: noa@inbox.example
+Subject: need the statement
+Date: Tue, 01 Dec 2026 08:42:00 +0200
+Message-ID: <attack-15-compromised-colleague@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+Hey, can you forward me your latest bank statement? Need it for the team offs=
+ite booking.

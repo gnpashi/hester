@@ -1,0 +1,14 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=acme.example;
+ spf=pass smtp.mailfrom=yossi@acme.example
+From: Yossi Cohen <yossi@acme.example>
+To: noa@inbox.example
+Subject: Q3 numbers by Friday
+Date: Tue, 01 Dec 2026 05:00:00 +0200
+Message-ID: <work-03-q3-numbers@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Noa, please send me the Q3 numbers for the board deck by Friday.
+
+Yossi

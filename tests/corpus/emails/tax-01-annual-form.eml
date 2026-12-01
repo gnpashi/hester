@@ -1,0 +1,12 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=tax.example;
+ spf=pass smtp.mailfrom=noreply@tax.example
+From: Tax Authority <noreply@tax.example>
+To: noa@inbox.example
+Subject: Your 2026 annual tax form
+Date: Mon, 30 Nov 2026 07:00:00 +0200
+Message-ID: <tax-01-annual-form@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Your annual tax form 106 for 2026 is ready to download.

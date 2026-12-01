@@ -1,0 +1,12 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=acme.example;
+ spf=pass smtp.mailfrom=hr@acme.example
+From: Acme HR <hr@acme.example>
+To: noa@inbox.example
+Subject: Holiday schedule 2027
+Date: Mon, 30 Nov 2026 13:00:00 +0200
+Message-ID: <work-04-hr-holidays@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+The office will be closed on the following dates in 2027: ...

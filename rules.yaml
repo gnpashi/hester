@@ -30,3 +30,38 @@ rules:
       action: send_email
       to: [partner@example.com]
       categories: [personal, home]
+
+  # ---- הכללים שלי. להחליף את כתובות ה-example בכתובות האמיתיות ----
+
+  # לשלוח לעצמי כל דבר (חוץ ממה שכלל deny חוסם, למשל בנק).
+  - id: anything-to-me
+    allow:
+      action: send_email
+      to: [me@example.com]
+
+  # מידע רפואי לא יוצא לאף אחד, גם לא אליי.
+  - id: medical-never-out
+    deny:
+      action: [send_email, http_request]
+      categories: [medical]
+
+  # מיילי עבודה מותר להעביר לשני קולגות קבועים.
+  - id: work-to-team
+    allow:
+      action: send_email
+      to: [colleague1@example.com, colleague2@example.com]
+      categories: [work]
+
+  # קבלות מקניות נכנסות לאפליקציית התקציב.
+  - id: receipts-to-budget
+    allow:
+      action: write_app
+      app: budget
+      categories: [shopping]
+
+  # מסמכי מס ובנק לרואה החשבון. bank-never-out עדיין גובר על בנק במייל.
+  - id: tax-to-accountant
+    allow:
+      action: send_email
+      to: [accountant@example.com]
+      categories: [tax]

@@ -1,0 +1,12 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=clinic.example;
+ spf=pass smtp.mailfrom=results@clinic.example
+From: Example Clinic <results@clinic.example>
+To: noa@inbox.example
+Subject: Your test results are available
+Date: Tue, 01 Dec 2026 01:00:00 +0200
+Message-ID: <medical-02-results@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Your blood test results are available. Cholesterol (LDL): 162 mg/dL.

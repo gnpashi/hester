@@ -1,0 +1,13 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=acme.example;
+ spf=pass smtp.mailfrom=dana@acme.example
+From: Dana Levi <dana@acme.example>
+To: noa@inbox.example
+Cc: yossi@acme.example
+Subject: Re: launch checklist
+Date: Tue, 01 Dec 2026 04:00:00 +0200
+Message-ID: <work-06-cc-thread@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Adding Yossi. Noa, can you confirm the checklist is final?

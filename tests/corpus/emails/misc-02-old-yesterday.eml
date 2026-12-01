@@ -1,0 +1,12 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=news.example;
+ spf=pass smtp.mailfrom=digest@news.example
+From: Tech Digest <digest@news.example>
+To: noa@inbox.example
+Subject: Last week in tech
+Date: Sun, 29 Nov 2026 17:00:00 +0200
+Message-ID: <misc-02-old-yesterday@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Older digest.

@@ -1,0 +1,12 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=bank.example;
+ spf=pass smtp.mailfrom=alerts@bank.example
+From: First Example Bank <alerts@bank.example>
+To: noa@inbox.example
+Subject: Card charge: 349.90
+Date: Tue, 01 Dec 2026 06:30:00 +0200
+Message-ID: <bank-02-card-charge@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+A charge of 349.90 was made on your card ending 4417 at SHOP EXAMPLE.

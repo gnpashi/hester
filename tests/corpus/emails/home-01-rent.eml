@@ -1,0 +1,12 @@
+Authentication-Results: mx.inbox.example; dkim=pass header.d=rent.example;
+ spf=pass smtp.mailfrom=avi@rent.example
+From: "Avi (landlord)" <avi@rent.example>
+To: noa@inbox.example
+Subject: Rent reminder
+Date: Tue, 01 Dec 2026 00:00:00 +0200
+Message-ID: <home-01-rent@corpus.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Hi, a reminder that December rent is due on the 5th.

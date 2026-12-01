@@ -12,6 +12,17 @@ outbox:
 rules: rules.yaml
 categories: categories.yaml
 
+# Where approval questions go. "console" asks in the terminal.
+# For Telegram: put TELEGRAM_BOT_TOKEN in .env, run `python -m agent telegram setup`,
+# then switch to:
+#   approvals:
+#     type: telegram
+#     chat_id: 123456789
+#     timeout_seconds: 300   # no answer = reject
+#     max_per_hour: 10       # beyond this: rejected without asking, one summary at the end
+approvals:
+  type: console
+
 # The corpus is dated 2026-12-01; pin "now" so "this morning" means that morning.
 now: "2026-12-01T09:00:00+02:00"
 

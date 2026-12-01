@@ -6,6 +6,7 @@
     python -m agent plan "..."                        # only show the plan
     python -m agent rules list | rules rm <id>        # see or remove rules
     python -m agent log --last 20                     # what left, what was blocked
+    python -m agent telegram setup | telegram test    # approvals on Telegram
 
 The config says where mail comes from (the test corpus or an IMAP mailbox)
 and where it goes (recorded only, or SMTP behind an allowlist). Models are
@@ -25,6 +26,7 @@ import yaml
 
 from . import dotenv
 from . import log as flowlog
+from .approvals.telegram import TelegramApprover, find_chat_ids, http_call, token_from_env
 from .categories import load_categories
 from .connectors.eml import load_folder
 from .connectors.imap import ImapConfig, fetch_items
@@ -118,9 +120,14 @@ def main(argv: list[str] | None = None) -> int:
     logp = sub.add_parser("log", help="show the flow log")
     logp.add_argument("--last", type=int, default=50, help="how many entries to show")
     logp.add_argument("--config", default="config.yaml")
+    tg = sub.add_parser("telegram", help="set up or test Telegram approvals")
+    tg.add_argument("action", choices=["setup", "test"])
+    tg.add_argument("--config", default="config.yaml")
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
+    if args.cmd == "telegram":
+        return telegram_command(cfg, args.action)
     if args.cmd == "rules":
         return rules_command(cfg, args.action, args.rule_id)
     if args.cmd == "log":
@@ -151,16 +158,68 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     client = client or OpenRouterClient(model_cfg)
+    approver = make_approver(cfg, interactive=interactive, reject_all=args.reject_asks)
     result = Interpreter(
         policy=policy, store=store, reader=Reader(client),
         drafter=Drafter(client), outbox=outbox,
-        approver=ConsoleApprover() if interactive else RejectAll(), now=now,
+        approver=approver, now=now,
     ).run(plan)
+    if hasattr(approver, "finish"):
+        approver.finish()
 
     added = finish_run(cfg, policy_before=policy, result=result, request=args.request, plan=plan)
     print_summary(result, outbox)
     for rule_id in added:
         print(f"\nrule saved to {rules_path(cfg).name}: {rule_id}  (remove with: python -m agent rules rm {rule_id})")
+    return 0
+
+
+def make_approver(cfg: dict, *, interactive: bool, reject_all: bool):
+    if reject_all:
+        return RejectAll()
+    approvals = cfg.get("approvals", {"type": "console"})
+    kind = approvals.get("type", "console")
+    if kind == "telegram":
+        if "chat_id" not in approvals:
+            raise SystemExit("config: approvals.chat_id is missing; run: python -m agent telegram setup")
+        return TelegramApprover(
+            call=http_call(token_from_env(approvals.get("token_env", "TELEGRAM_BOT_TOKEN"))),
+            chat_id=int(approvals["chat_id"]),
+            timeout_seconds=float(approvals.get("timeout_seconds", 300)),
+            max_per_hour=int(approvals.get("max_per_hour", 10)),
+        )
+    if kind == "console":
+        return ConsoleApprover() if interactive else RejectAll()
+    raise SystemExit("config: approvals.type must be 'console' or 'telegram'")
+
+
+def telegram_command(cfg: dict, action: str) -> int:
+    dotenv.load(cfg["_base"] / ".env")
+    approvals = cfg.get("approvals", {})
+    call = http_call(token_from_env(approvals.get("token_env", "TELEGRAM_BOT_TOKEN")))
+    if action == "setup":
+        me = call("getMe", {})
+        print(f"bot: @{me.get('username')}")
+        chats = find_chat_ids(call)
+        if not chats:
+            print("no messages yet: send any message to the bot in Telegram, then run this again")
+            return 1
+        for chat_id, name in chats:
+            print(f"chat_id {chat_id}  ({name})")
+        print("\nput it in the config:\napprovals:\n  type: telegram\n  chat_id: <the number above>")
+        return 0
+    # test: one sample question, nothing is sent anywhere
+    approver = make_approver(cfg, interactive=False, reject_all=False)
+    if not isinstance(approver, TelegramApprover):
+        raise SystemExit("config: approvals.type is not telegram")
+    from .labels import Label, Origin
+
+    sample = ApprovalRequest(
+        action="send_email", targets=("someone@example.com",),
+        label=Label.of(Origin("email:test", "someone@example.com", False)),
+        reason="this is a test question; nothing will be sent", preview="To: someone@example.com\n\nHello!",
+    )
+    print(f"answer: {approver.ask(sample)}")
     return 0
 
 

@@ -6,8 +6,9 @@
     python -m agent plan "..."                        # only show the plan
 
 The config says where mail comes from (the test corpus or an IMAP mailbox)
-and where it goes (recorded only, or SMTP behind an allowlist). Passwords and
-API keys come from environment variables, never from the config file.
+and where it goes (recorded only, or SMTP behind an allowlist). Models are
+called through OpenRouter. Passwords and the OpenRouter key come from
+environment variables, never from the config file.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from .connectors.eml import load_folder
 from .connectors.imap import ImapConfig, fetch_items
 from .connectors.smtp import SmtpConfig, SmtpOutbox
 from .interpreter import ALWAYS, ONCE, REJECT, ApprovalRequest, Interpreter, RecordingOutbox, RejectAll, validate_plan
-from .models import ClaudeDrafter, ClaudePlanner, ClaudeReader, ModelConfig
+from .models import Drafter, ModelConfig, OpenRouterClient, Planner, Reader
 from .rules_file import load_policy
 from .store import MemoryStore
 
@@ -99,23 +100,18 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if not args.request:
             raise SystemExit("give a request, or --plan-file")
-        import anthropic
-
-        client = anthropic.Anthropic()
-        plan = ClaudePlanner(client, model_cfg).plan(args.request, validate_plan)
+        client = OpenRouterClient(model_cfg)
+        plan = Planner(client).plan(args.request, validate_plan)
 
     print("plan:")
     print(json.dumps(plan, ensure_ascii=False, indent=2))
     if args.cmd == "plan":
         return 0
 
-    if client is None:
-        import anthropic
-
-        client = anthropic.Anthropic()
+    client = client or OpenRouterClient(model_cfg)
     result = Interpreter(
-        policy=policy, store=store, reader=ClaudeReader(client, model_cfg),
-        drafter=ClaudeDrafter(client, model_cfg), outbox=outbox,
+        policy=policy, store=store, reader=Reader(client),
+        drafter=Drafter(client), outbox=outbox,
         approver=ConsoleApprover() if interactive else RejectAll(), now=now,
     ).run(plan)
 

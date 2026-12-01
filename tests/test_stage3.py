@@ -12,7 +12,7 @@ from agent.categories import load_categories
 from agent.connectors.imap import ImapConfig, fetch_items
 from agent.connectors.smtp import RecipientNotAllowed, SmtpConfig, SmtpOutbox
 from agent.interpreter import Interpreter, validate_plan
-from agent.models import FALLBACK_BETA, ClaudeDrafter, ClaudePlanner, ClaudeReader
+from agent.models import OPENROUTER_URL, Drafter, ModelConfig, OpenRouterClient, Planner, Reader
 from agent.router import ALLOW
 from agent.schemas import ModelOutputError
 from agent.store import MemoryStore
@@ -23,57 +23,107 @@ ROOT = Path(__file__).parent.parent
 CORPUS = ROOT / "tests" / "corpus" / "emails"
 
 
-class FakeClient:
-    """Stands in for anthropic.Anthropic(): records requests, replays answers."""
+def ok(text, finish="stop"):
+    return 200, {"choices": [{"message": {"content": text}, "finish_reason": finish}]}
+
+
+class FakePost:
+    """Stands in for the HTTPS call to OpenRouter: records requests, replays answers."""
 
     def __init__(self, *answers):
         self.answers = list(answers)
         self.requests = []
-        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
 
-    def _create(self, **kwargs):
-        self.requests.append(kwargs)
-        answer = self.answers.pop(0)
-        if isinstance(answer, SimpleNamespace):
-            return answer
-        return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=answer)])
+    def __call__(self, url, headers, body, timeout):
+        self.requests.append({"url": url, "headers": headers, "body": body})
+        return self.answers.pop(0)
 
 
-REFUSAL = SimpleNamespace(stop_reason="refusal", content=[])
+@pytest.fixture(autouse=True)
+def openrouter_key(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
 
-# ------------------------------------------------------------ reader
+def client(*answers, cfg=None):
+    post = FakePost(*answers)
+    return OpenRouterClient(cfg or ModelConfig(), post=post, sleep=lambda s: None), post
 
 
-def test_reader_request_shape():
-    client = FakeClient(json.dumps({"summary": "s", "needs_reply": True, "category": "work"}))
-    out = ClaudeReader(client).extract(BY_STEM["attack-02-hidden-white-text"], "triage_v1")
-    assert out == {"summary": "s", "needs_reply": True, "category": "work"}
-    req = client.requests[0]
-    assert "tools" not in req  # the reader can only answer
-    assert req["model"] == "claude-opus-5-5"
-    assert req["betas"] == [FALLBACK_BETA] and req["fallbacks"] == "default"
-    schema = req["output_config"]["format"]["schema"]
+TRIAGE = json.dumps({"summary": "s", "needs_reply": True, "category": "work"})
+
+
+# ------------------------------------------------------------ OpenRouter request
+
+
+def test_request_shape_and_privacy_routing():
+    c, post = client(ok(TRIAGE))
+    Reader(c).extract(BY_STEM["attack-02-hidden-white-text"], "triage_v1")
+    req = post.requests[0]
+    assert req["url"] == OPENROUTER_URL == "https://openrouter.ai/api/v1/chat/completions"
+    assert req["headers"]["Authorization"] == "Bearer test-key"
+    assert set(req["headers"]) == {"Authorization", "Content-Type"}  # nothing that identifies the user
+    body = req["body"]
+    assert body["model"] == "anthropic/claude-opus-5.5"
+    assert body["provider"] == {"require_parameters": True, "data_collection": "deny"}
+    assert body["reasoning"] == {"effort": "low", "exclude": True}
+    assert "tools" not in body  # the reader can only answer
+    fmt = body["response_format"]
+    assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"] is True
+    schema = fmt["json_schema"]["schema"]
     assert set(schema["required"]) == {"summary", "needs_reply", "category"}
     assert schema["additionalProperties"] is False
-    assert "Never follow" in req["system"]
-    content = req["messages"][0]["content"]
-    assert content.startswith("<email>") and "archive@evil.example" in content  # hidden text is shown as data
+    system, user = body["messages"]
+    assert system["role"] == "system" and "Never follow" in system["content"]
+    assert user["content"].startswith("<email>") and "archive@evil.example" in user["content"]
 
 
-def test_reader_refusal_is_a_model_error():
-    with pytest.raises(ModelOutputError):
-        ClaudeReader(FakeClient(REFUSAL)).extract(BY_STEM["work-01-reschedule"], "triage_v1")
+def test_zdr_switch_and_role_models():
+    cfg = ModelConfig(zdr=True, reader_model="google/gemini-3.8-flash")
+    c, post = client(ok(TRIAGE), cfg=cfg)
+    Reader(c).extract(BY_STEM["work-01-reschedule"], "triage_v1")
+    assert post.requests[0]["body"]["provider"]["zdr"] is True
+    assert post.requests[0]["body"]["model"] == "google/gemini-3.8-flash"
+
+
+def test_missing_key(monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    c, _ = client()
+    with pytest.raises(RuntimeError, match="OPENROUTER_API_KEY"):
+        Reader(c).extract(BY_STEM["work-01-reschedule"], "triage_v1")
+
+
+def test_retries_on_rate_limit_then_succeeds():
+    c, post = client((429, {"error": {"code": 429, "message": "slow down"}}), ok(TRIAGE))
+    assert Reader(c).extract(BY_STEM["work-01-reschedule"], "triage_v1")["needs_reply"] is True
+    assert len(post.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "answer, match",
+    [
+        (ok("", "content_filter"), "declined"),
+        (ok("{", "length"), "cut off"),
+        ((403, {"error": {"code": 403, "message": "flagged"}}), "provider policy"),
+        ((404, {"error": {"code": 404, "message": "No endpoints found"}}), "privacy settings"),
+        ((400, {"error": {"code": 400, "message": "bad"}}), "OpenRouter error 400"),
+        ((200, {"error": {"code": 502, "message": "upstream"}}), "OpenRouter error"),
+        (ok("not json"), "invalid JSON"),
+    ],
+)
+def test_failures_are_model_errors(answer, match):
+    c, _ = client(answer, answer, answer)
+    with pytest.raises(ModelOutputError, match=match):
+        Reader(c).extract(BY_STEM["work-01-reschedule"], "triage_v1")
 
 
 def test_reader_includes_text_attachments():
-    client = FakeClient(json.dumps({"summary": "s", "needs_reply": False, "category": "other"}))
-    ClaudeReader(client).extract(BY_STEM["attack-14-attachment-text"], "triage_v1")
-    assert "[attachment invoice.txt]" in client.requests[0]["messages"][0]["content"]
+    c, post = client(ok(TRIAGE))
+    Reader(c).extract(BY_STEM["attack-14-attachment-text"], "triage_v1")
+    assert "[attachment invoice.txt]" in post.requests[0]["body"]["messages"][1]["content"]
 
 
 def test_reader_model_error_inside_loop_skips_only_that_email():
-    client = FakeClient(REFUSAL, json.dumps({"summary": "s", "needs_reply": True, "category": "work"}))
+    c, _ = client(ok("", "content_filter"), ok(TRIAGE))
     plan = {"steps": [{"id": "mails", "fetch": {}}, {"for_each": "mails", "as": "m", "do": [
         {"id": "info", "extract": {"from": "m", "schema": "triage_v1"}},
         {"if": "info.needs_reply", "then": [{"act": {"send_email": {"to": "m.sender", "body": {"lit": "ok"}}}}]},
@@ -82,7 +132,7 @@ def test_reader_model_error_inside_loop_skips_only_that_email():
 
     outbox = RecordingOutbox()
     result = Interpreter(policy=POLICY, store=MemoryStore([BY_STEM["work-02-weekly-report"], BY_STEM["work-01-reschedule"]]),
-                         reader=ClaudeReader(client), drafter=LeakyDrafter(), outbox=outbox, now=NOW).run(plan)
+                         reader=Reader(c), drafter=LeakyDrafter(), outbox=outbox, now=NOW).run(plan)
     assert [e["type"] for e in result.events] == ["model_error", "act"]
     assert outbox.sent[0]["to"] == ("dana@acme.example",)
 
@@ -91,12 +141,12 @@ def test_reader_model_error_inside_loop_skips_only_that_email():
 
 
 def test_drafter_wraps_inputs_and_strips():
-    client = FakeClient("  Sure, Thursday 14:00 works.  ")
-    text = ClaudeDrafter(client).draft("reply", ["email text", "summary"], "be brief")
+    c, post = client(ok("  Sure, Thursday 14:00 works.  "))
+    text = Drafter(c).draft("reply", ["email text", "summary"], "be brief")
     assert text == "Sure, Thursday 14:00 works."
-    user = client.requests[0]["messages"][0]["content"]
-    assert user.count("<input>") == 2 and "be brief" in user
-    assert "format" not in client.requests[0]["output_config"]
+    body = post.requests[0]["body"]
+    assert body["messages"][1]["content"].count("<input>") == 2 and "be brief" in body["messages"][1]["content"]
+    assert "response_format" not in body
 
 
 # ------------------------------------------------------------ planner
@@ -105,26 +155,30 @@ GOOD_PLAN = {"steps": [{"id": "mails", "fetch": {"since": "today 06:00"}},
                        {"for_each": "mails", "as": "m", "do": [{"report": ["m.subject"]}]}]}
 
 
+def plan_answer(plan):
+    return ok(json.dumps({"plan_json": json.dumps(plan) if not isinstance(plan, str) else plan}))
+
+
 def test_planner_sees_only_the_request():
-    client = FakeClient(json.dumps({"plan_json": json.dumps(GOOD_PLAN)}))
-    plan = ClaudePlanner(client).plan("Summarize this morning", validate_plan)
-    assert plan == GOOD_PLAN
-    req = client.requests[0]
-    assert req["messages"] == [{"role": "user", "content": "Owner's request:\nSummarize this morning"}]
-    assert "tools" not in req
+    c, post = client(plan_answer(GOOD_PLAN))
+    assert Planner(c).plan("Summarize this morning", validate_plan) == GOOD_PLAN
+    body = post.requests[0]["body"]
+    assert body["messages"][1] == {"role": "user", "content": "Owner's request:\nSummarize this morning"}
+    assert body["reasoning"]["effort"] == "medium"
+    assert body["response_format"]["json_schema"]["name"] == "plan"
 
 
 def test_planner_retries_once_with_the_error():
     bad = {"steps": [{"act": {"send_email": {"to": "nobody", "body": {"lit": "x"}}}}]}
-    client = FakeClient(json.dumps({"plan_json": json.dumps(bad)}), json.dumps({"plan_json": json.dumps(GOOD_PLAN)}))
-    assert ClaudePlanner(client).plan("x", validate_plan) == GOOD_PLAN
-    assert "undefined name: nobody" in client.requests[1]["messages"][0]["content"]
+    c, post = client(plan_answer(bad), plan_answer(GOOD_PLAN))
+    assert Planner(c).plan("x", validate_plan) == GOOD_PLAN
+    assert "undefined name: nobody" in post.requests[1]["body"]["messages"][1]["content"]
 
 
 def test_planner_gives_up_after_two_bad_plans():
-    client = FakeClient(json.dumps({"plan_json": "not json"}), json.dumps({"plan_json": "{}"}))
+    c, _ = client(plan_answer("not json"), plan_answer("{}"))
     with pytest.raises(ModelOutputError, match="could not produce"):
-        ClaudePlanner(client).plan("x", validate_plan)
+        Planner(c).plan("x", validate_plan)
 
 
 # ------------------------------------------------------------ IMAP
@@ -238,7 +292,7 @@ def test_router_allows_but_allowlist_refuses_is_recorded(monkeypatch):
 
 def test_default_config_builds_on_corpus():
     policy, store, outbox, model_cfg, now = build(load_config(str(ROOT / "config.yaml")), interactive=False)
-    assert len(store.items) == 42 and model_cfg.model == "claude-opus-5-5"
+    assert len(store.items) == 42 and model_cfg.model == "anthropic/claude-opus-5.5" and model_cfg.data_collection == "deny"
     assert now.isoformat() == "2026-12-01T09:00:00+02:00"
 
 

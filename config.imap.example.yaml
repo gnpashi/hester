@@ -4,7 +4,7 @@
 # Secrets are read from environment variables, never from this file:
 #   AGENT_IMAP_PASSWORD   app password of the test mailbox
 #   AGENT_SMTP_PASSWORD   usually the same app password
-#   ANTHROPIC_API_KEY     Claude API key
+#   OPENROUTER_API_KEY    OpenRouter key
 
 source:
   type: imap
@@ -29,4 +29,6 @@ rules: rules.yaml
 categories: categories.yaml     # add the domains/addresses you send test mail from
 
 models:
-  model: claude-opus-5-5
+  model: anthropic/claude-opus-5.5
+  data_collection: deny
+  zdr: false

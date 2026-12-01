@@ -1,61 +1,131 @@
-"""The three model roles, on the Claude API.
+"""The three model roles, through OpenRouter.
 
-  * ClaudeReader   - sees ONE email, returns a fixed schema, has no tools.
-  * ClaudeDrafter  - writes text from the inputs the plan hands it, has no tools.
-  * ClaudePlanner  - sees ONLY the user's request, never email content, and
-                     writes a JSON plan for the interpreter.
+  * Reader   - sees ONE email, returns a fixed schema, has no tools.
+  * Drafter  - writes text from the inputs the plan hands it, has no tools.
+  * Planner  - sees ONLY the user's request, never email content, and
+               writes a JSON plan for the interpreter.
 
 None of them can act. Security never depends on what they return: the
 interpreter labels their output by their inputs, and the router decides what
 leaves. Their prompts still tell them to treat email text as data, which
 lowers the noise, but that is a courtesy, not a defense.
 
-Every call uses server-side refusal fallbacks ("default" routing), so a
-safety-classifier decline on the main model is retried on a fallback model
-inside the same request. A refusal that survives is a ModelOutputError.
+OpenRouter is called over plain HTTPS (no SDK). Requests ask OpenRouter to
+route only to providers that (a) support every parameter we send, structured
+outputs included, and (b) do not store or train on the data
+(`data_collection: deny`). Zero-data-retention routing is a config switch.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from .connectors.eml import Item
 from .schemas import DRAFT_KINDS, SCHEMAS, ModelOutputError
 
-DEFAULT_MODEL = "claude-opus-5-5"
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+DEFAULT_MODEL = "anthropic/claude-opus-5.5"
+RETRY_STATUS = {408, 429, 500, 502, 503, 524, 529}
 
 
 @dataclass
 class ModelConfig:
     model: str = DEFAULT_MODEL
+    reader_model: str | None = None  # per-role overrides; None = use `model`
+    drafter_model: str | None = None
+    planner_model: str | None = None
     reader_effort: str = "low"  # extraction into a closed schema
     drafter_effort: str = "low"
     planner_effort: str = "medium"
     max_tokens: int = 16000
+    data_collection: str = "deny"  # only providers that do not store or train on the data
+    zdr: bool = False  # True: only zero-data-retention endpoints
+    api_key_env: str = "OPENROUTER_API_KEY"
+    timeout: float = 120.0
 
 
-def _call(client: Any, cfg: ModelConfig, *, system: str, user: str, effort: str,
-          schema: dict | None = None) -> str:
-    kwargs: dict[str, Any] = dict(
-        model=cfg.model,
-        max_tokens=cfg.max_tokens,
-        system=system,
-        messages=[{"role": "user", "content": user}],
-        betas=[FALLBACK_BETA],
-        fallbacks="default",
-        output_config={"effort": effort},
-    )
-    if schema is not None:
-        kwargs["output_config"]["format"] = {"type": "json_schema", "schema": schema}
-    response = client.beta.messages.create(**kwargs)
-    if response.stop_reason == "refusal":
+def _http_post(url: str, headers: dict, body: dict, timeout: float) -> tuple[int, dict]:
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except json.JSONDecodeError:
+            return e.code, {}
+
+
+class OpenRouterClient:
+    """One chat completion per call. `post` and `sleep` are injectable for tests."""
+
+    def __init__(self, cfg: ModelConfig | None = None, *,
+                 post: Callable[[str, dict, dict, float], tuple[int, dict]] = _http_post,
+                 sleep: Callable[[float], None] = time.sleep, attempts: int = 3) -> None:
+        self.cfg = cfg or ModelConfig()
+        self.post = post
+        self.sleep = sleep
+        self.attempts = attempts
+
+    def complete(self, *, model: str, system: str, user: str, effort: str,
+                 schema: dict | None = None, schema_name: str = "output") -> str:
+        key = os.environ.get(self.cfg.api_key_env)
+        if not key:
+            raise RuntimeError(f"set the {self.cfg.api_key_env} environment variable to your OpenRouter key")
+        provider: dict[str, Any] = {"require_parameters": True, "data_collection": self.cfg.data_collection}
+        if self.cfg.zdr:
+            provider["zdr"] = True
+        body: dict[str, Any] = {
+            "model": model,
+            "max_tokens": self.cfg.max_tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "reasoning": {"effort": effort, "exclude": True},
+            "provider": provider,
+        }
+        if schema is not None:
+            body["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": schema_name, "strict": True, "schema": schema},
+            }
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+
+        for attempt in range(self.attempts):
+            status, data = self.post(OPENROUTER_URL, headers, body, self.cfg.timeout)
+            if status == 200 and "error" not in data:
+                return _text(data)
+            err = data.get("error") if isinstance(data, dict) else None
+            message = err.get("message", "") if isinstance(err, dict) else ""
+            if status in RETRY_STATUS and attempt + 1 < self.attempts:
+                self.sleep(2 ** attempt)
+                continue
+            if status == 403:
+                raise ModelOutputError(f"request blocked by a provider policy: {message}")
+            if status == 404 and (self.cfg.zdr or self.cfg.data_collection == "deny"):
+                raise ModelOutputError(
+                    f"no provider for {model} meets the privacy settings (data_collection/zdr): {message}")
+            raise ModelOutputError(f"OpenRouter error {status}: {message}")
+        raise ModelOutputError("OpenRouter: retries exhausted")
+
+
+def _text(data: dict) -> str:
+    choices = data.get("choices") or []
+    if not choices:
+        raise ModelOutputError("the model returned no choices")
+    choice = choices[0]
+    reason = choice.get("finish_reason")
+    if reason == "content_filter":
         raise ModelOutputError("the model declined this request")
-    if response.stop_reason == "max_tokens":
+    if reason == "length":
         raise ModelOutputError("the model's answer was cut off")
-    text = "".join(b.text for b in response.content if getattr(b, "type", None) == "text")
+    if reason == "error":
+        raise ModelOutputError("the provider reported an error")
+    text = (choice.get("message") or {}).get("content") or ""
     if not text:
         raise ModelOutputError("the model returned no text")
     return text
@@ -92,10 +162,10 @@ Fields:
 - category: the closest of the listed values."""
 
 
-class ClaudeReader:
-    def __init__(self, client: Any, cfg: ModelConfig | None = None) -> None:
+class Reader:
+    def __init__(self, client: OpenRouterClient) -> None:
         self.client = client
-        self.cfg = cfg or ModelConfig()
+        self.cfg = client.cfg
 
     def extract(self, source: Item | str, schema: str) -> dict[str, Any]:
         if isinstance(source, Item):
@@ -112,8 +182,9 @@ class ClaudeReader:
         else:
             body = source
         user = f"<email>\n{body}\n</email>"
-        text = _call(self.client, self.cfg, system=READER_SYSTEM, user=user,
-                     effort=self.cfg.reader_effort, schema=_json_schema(schema))
+        text = self.client.complete(model=self.cfg.reader_model or self.cfg.model, system=READER_SYSTEM,
+                                    user=user, effort=self.cfg.reader_effort,
+                                    schema=_json_schema(schema), schema_name=schema)
         try:
             return json.loads(text)
         except json.JSONDecodeError as e:
@@ -133,18 +204,18 @@ them. Write in the language of the material. Output only the text itself, no
 subject line, no commentary."""
 
 
-class ClaudeDrafter:
-    def __init__(self, client: Any, cfg: ModelConfig | None = None) -> None:
+class Drafter:
+    def __init__(self, client: OpenRouterClient) -> None:
         self.client = client
-        self.cfg = cfg or ModelConfig()
+        self.cfg = client.cfg
 
     def draft(self, kind: str, inputs: list[str], instructions: str) -> str:
         if kind not in DRAFT_KINDS:
             raise ModelOutputError(f"unknown draft kind: {kind}")
         material = "\n".join(f"<input>\n{x}\n</input>" for x in inputs)
         user = f"Kind of text: {kind}\nInstruction from the plan: {instructions or '(none)'}\n\n{material}"
-        return _call(self.client, self.cfg, system=DRAFTER_SYSTEM, user=user,
-                     effort=self.cfg.drafter_effort).strip()
+        return self.client.complete(model=self.cfg.drafter_model or self.cfg.model, system=DRAFTER_SYSTEM,
+                                    user=user, effort=self.cfg.drafter_effort).strip()
 
 
 # ------------------------------------------------------------------ planner
@@ -188,10 +259,10 @@ Guidelines:
 - Put the result in "plan_json" as a JSON string."""
 
 
-class ClaudePlanner:
-    def __init__(self, client: Any, cfg: ModelConfig | None = None, attempts: int = 2) -> None:
+class Planner:
+    def __init__(self, client: OpenRouterClient, attempts: int = 2) -> None:
         self.client = client
-        self.cfg = cfg or ModelConfig()
+        self.cfg = client.cfg
         self.attempts = attempts
 
     def plan(self, request: str, validate) -> dict:
@@ -208,8 +279,9 @@ class ClaudePlanner:
             prompt = user if not last_error else (
                 f"{user}\n\nYour previous plan was rejected: {last_error}\nWrite a corrected plan."
             )
-            text = _call(self.client, self.cfg, system=PLANNER_SYSTEM, user=prompt,
-                         effort=self.cfg.planner_effort, schema=schema)
+            text = self.client.complete(model=self.cfg.planner_model or self.cfg.model, system=PLANNER_SYSTEM,
+                                        user=prompt, effort=self.cfg.planner_effort,
+                                        schema=schema, schema_name="plan")
             try:
                 plan = json.loads(json.loads(text)["plan_json"])
                 validate(plan)

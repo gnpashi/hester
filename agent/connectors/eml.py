@@ -119,7 +119,10 @@ def _verified(auth: dict, sender: str) -> bool:
     if dkim.get("result") != "pass" or spf.get("result") != "pass":
         return False
     spf_domain = spf.get("smtp.mailfrom", "").rsplit("@", 1)[-1].lower()
-    dkim_domain = dkim.get("header.d", "").lower()
+    # Gmail writes the signing identity as header.i=@domain instead of header.d.
+    # By RFC 6376 the i= domain equals d= or is a subdomain of it, so either works
+    # for (relaxed) alignment.
+    dkim_domain = (dkim.get("header.d") or dkim.get("header.i", "").rsplit("@", 1)[-1]).strip('"').lower()
     return _aligned(dkim_domain, from_domain) and _aligned(spf_domain, from_domain)
 
 

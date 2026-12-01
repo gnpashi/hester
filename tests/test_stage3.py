@@ -309,3 +309,29 @@ def test_cli_plan_from_file(tmp_path, capsys):
     plan_file.write_text(json.dumps(GOOD_PLAN))
     assert main(["plan", "--config", str(ROOT / "config.yaml"), "--plan-file", str(plan_file)]) == 0
     assert '"fetch"' in capsys.readouterr().out
+
+
+def test_gmail_style_authentication_results_verify():
+    """Found on the first real Gmail mailbox: Gmail writes header.i=@domain, not header.d."""
+    from agent.categories import CategoryMap
+    from agent.connectors.eml import parse_message
+
+    def raw(dkim_i, sender="no-reply@accounts.google.com", spf_from="bounce@gaia.bounces.google.com"):
+        return (
+            "Authentication-Results: mx.google.com;\r\n"
+            f"       dkim=pass header.i={dkim_i} header.s=20260707 header.b=abc;\r\n"
+            f"       spf=pass (google.com: domain of {spf_from} designates 1.2.3.4 as permitted sender) "
+            f"smtp.mailfrom={spf_from};\r\n"
+            "       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=accounts.google.com\r\n"
+            f"From: Google <{sender}>\r\nTo: me@gmail.com\r\nSubject: hi\r\n"
+            "Message-ID: <x@google.com>\r\nDate: Tue, 01 Dec 2026 08:16:00 +0000\r\n\r\nbody\r\n"
+        ).encode()
+
+    ok = parse_message(raw("@accounts.google.com"), authserv_id="mx.google.com", categories=CategoryMap())
+    assert ok.label.all_senders_verified
+    # A signature by some other domain still doesn't verify the From address.
+    other = parse_message(raw("@evil.example"), authserv_id="mx.google.com", categories=CategoryMap())
+    assert not other.label.all_senders_verified
+    # Nor does a pass written by any server other than ours.
+    wrong = parse_message(raw("@accounts.google.com"), authserv_id="mx.example.org", categories=CategoryMap())
+    assert not wrong.label.all_senders_verified

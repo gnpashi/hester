@@ -81,6 +81,12 @@ python -m agent bot --config config.imap.yaml       # send requests from Telegra
   sent twice, and a rejected question is not asked again (`--again` re-asks).
 - **The bot** answers only messages you type yourself: not other people, not
   forwarded messages. Approval questions come in the same chat.
+- **It's a conversation.** Follow-ups work: "what did Dana write?" then
+  "reply to the second one". The planner sees only your earlier messages and
+  a numbered list of the emails they were about (sender address and date),
+  never what an email says. The conversation is kept in memory only, ends
+  after 30 quiet minutes, and `/new` starts over. "Hi" and "thanks" get a
+  fixed reply and cost nothing.
 
 ## Tidying the mailbox
 

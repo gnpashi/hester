@@ -12,7 +12,7 @@ from datetime import datetime
 
 from ..connectors.eml import Item
 
-QUERY_KEYS = frozenset({"source", "since", "until", "unread", "new", "sender", "category", "limit"})
+QUERY_KEYS = frozenset({"source", "since", "until", "unread", "new", "sender", "category", "limit", "ids"})
 
 
 @dataclass
@@ -32,6 +32,7 @@ class MemoryStore:
         sender: str | None = None,
         category: str | None = None,
         limit: int = 200,
+        ids: list[str] | None = None,
     ) -> list[Item]:
         if source != "email":
             raise ValueError(f"unknown source: {source}")
@@ -48,6 +49,8 @@ class MemoryStore:
             if sender and it.sender != sender.lower():
                 continue
             if category and category not in it.label.categories:
+                continue
+            if ids is not None and it.id not in ids:
                 continue
             out.append(it)
         return out[:limit]

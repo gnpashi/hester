@@ -39,6 +39,7 @@ from . import log as flowlog
 from .approvals.telegram import TelegramApprover, TelegramError, find_chat_ids, http_call, token_from_env
 from .categories import load_categories
 from .connectors.eml import load_folder
+from .conversation import SMALL_TALK, Conversation, small_talk
 from .connectors.imap import ImapConfig, fetch_items
 from .connectors.drafts import DraftsConfig, DraftsOutbox
 from .connectors.mailbox import ImapMailbox, MailboxConfig
@@ -161,9 +162,12 @@ def open_state(cfg: dict) -> State:
     return State(cfg["_base"] / cfg.get("state", "state.sqlite"))
 
 
-def make_plan(cfg: dict, request: str, client) -> dict:
+def make_plan(cfg: dict, request: str, client, conversation=None) -> dict:
     categories = load_categories(cfg["_base"] / cfg.get("categories", "categories.yaml"))
-    return Planner(client, categories.names()).plan(request, validate_plan)
+    if conversation is None:
+        return Planner(client, categories.names()).plan(request, validate_plan)
+    return Planner(client, categories.names()).plan(
+        request, lambda p: validate_plan(conversation.resolve(p)), context=conversation.context())
 
 
 def logged(cfg: dict, request: str, stage: str, fn):
@@ -324,25 +328,32 @@ BOT_HELP = ("היי, אני Hester. כתוב לי בקשה על המייל של�
             "• מה הגיע היום?\n"
             "• תענה למיילים החדשים\n"
             "• מה קוד האבטחה מפייסבוק?\n"
+            "אפשר להמשיך משם: «תענה לשני», «תארכב את זה». /new מתחיל שיחה חדשה.\n"
             "על כל דבר שהכללים לא מתירים, אשאל אותך כאן לפני שהוא יוצא.")
 
 
-def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=None, reader=None, drafter=None) -> int:
+def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=None, reader=None, drafter=None,
+                conversation=None) -> int:
     """Take requests from the owner on Telegram. Only the owner's own typed
     messages count (not other people, not forwarded messages). Each request is
     planned and run like `run`, and the summary comes back to the chat.
 
     Privacy: summaries and reports are sent to Telegram, so mail content the
-    owner asks about passes through Telegram's servers."""
+    owner asks about passes through Telegram's servers.
+
+    It is a conversation: follow-ups ("reply to the second one") work, because
+    the planner sees the owner's earlier messages and which emails they were
+    about (see agent/conversation.py). Small talk gets a fixed reply, no model."""
     if approver is None:
         approvals = cfg.get("approvals", {})
         if approvals.get("type") != "telegram":
             raise SystemExit("config: the bot needs approvals.type: telegram (run: python -m agent telegram setup)")
         approver = make_approver(cfg, interactive=False, reject_all=False)
     approver.listen_messages = True
+    conv = conversation if conversation is not None else Conversation()
     if plan_for is None:
         client = OpenRouterClient(ModelConfig(**cfg.get("models", {})))
-        plan_for = lambda request: make_plan(cfg, request, client)  # noqa: E731
+        plan_for = lambda request: make_plan(cfg, request, client, conversation=conv)  # noqa: E731
     handled = 0
     failures = 0
     while True:
@@ -357,13 +368,17 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
                 sleep(min(60, 5 * failures))
                 continue
         for text in approver.owner_requests(updates):
-            if text.startswith("/"):
-                approver.say(BOT_HELP)
+            kind = small_talk(text)
+            if kind == "new":
+                conv.reset()
+            if kind or text.startswith("/"):
+                approver.say(SMALL_TALK.get(kind) or BOT_HELP)
                 continue
             approver.say("עובד על זה…")
             try:
-                plan = logged(cfg, text, "planning", lambda: plan_for(text))
+                plan = logged(cfg, text, "planning", lambda: conv.resolve(plan_for(text)))
                 result, outbox, added = run_once(cfg, text, plan, approver=approver, reader=reader, drafter=drafter)
+                conv.record(text, result)
                 lines = summary_lines(result, outbox, full=True)
                 lines += [f"נשמר כלל: {r}" for r in added]
                 approver.say("\n".join(lines))

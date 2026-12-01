@@ -151,6 +151,9 @@ class RunResult:
     policy: Policy  # may have gained "approve always" rules during the run
     fetched: set[str] = field(default_factory=set)  # ids of every item a fetch returned
     failed: set[str] = field(default_factory=set)  # ids of items the model failed on
+    # id -> (sender, ISO date) of every fetched item, in the order fetched.
+    # Metadata only: the bot uses it to let the owner refer back to "the second one".
+    seen: dict[str, tuple] = field(default_factory=dict)
 
     def acts(self, verdict: str | None = None) -> list[dict]:
         return [e for e in self.events if e["type"] == "act" and (verdict is None or e["verdict"] == verdict)]
@@ -214,6 +217,9 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
         if kind == "fetch":
             if not isinstance(body, dict) or set(body) - QUERY_KEYS:
                 raise PlanError(f"fetch keys must be among {sorted(QUERY_KEYS)}")
+            ids = body.get("ids")
+            if ids is not None and (not isinstance(ids, list) or not all(isinstance(i, str) for i in ids)):
+                raise PlanError("fetch ids must be a list of email ids")
         elif kind == "extract":
             if not isinstance(body, dict) or not {"from", "schema"} <= set(body) <= {"from", "schema", "question"}:
                 raise PlanError("extract takes 'from', 'schema' and optional 'question'")
@@ -342,12 +348,13 @@ class Interpreter:
         self._steps = 0
         self._actions = 0
         self._fetched: set[str] = set()
+        self._seen: dict[str, tuple] = {}
         try:
             self._block(plan["steps"], {}, Label.empty())
         except (_Abort, ModelOutputError) as e:
             self._events.append({"type": "aborted", "reason": str(e)})
         failed = {e["email_id"] for e in self._events if e["type"] == "model_error" and "email_id" in e}
-        return RunResult(self._events, self._reports, self.policy, set(self._fetched), failed)
+        return RunResult(self._events, self._reports, self.policy, set(self._fetched), failed, dict(self._seen))
 
     # -------------------------------------------------------------- blocks
 
@@ -407,6 +414,8 @@ class Interpreter:
         query["limit"] = min(int(query.get("limit", self.limits.max_fetch)), self.limits.max_fetch)
         items = self.store.query(**query)
         self._fetched |= {i.id for i in items}
+        for i in items:
+            self._seen.setdefault(i.id, (i.sender, i.date.isoformat() if i.date else None))
         # The query itself is plan text (no label). Each element carries its own.
         return Value([item_value(i) for i in items], Label.empty())
 

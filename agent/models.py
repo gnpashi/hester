@@ -239,7 +239,10 @@ A plan is {"steps": [...]}. Step kinds:
       Get emails. Filters (all optional): "since" and "until" ("today HH:MM",
       "yesterday HH:MM" or an ISO time), "unread" (true/false), "new" (true = only emails no earlier run
       has seen; use it for "new emails" and for anything that runs repeatedly), "sender"
-      (address), "category" (one of: {categories}), "limit" (number).
+      (address), "category" (one of: {categories}), "limit" (number),
+      "refs" (a list like ["e2"]: emails named under "Earlier in this
+      conversation"; only when that section is there, and alone, without
+      other filters).
       Result: a list of emails.
   {"for_each": "<list>", "as": "<name>", "do": [steps]}
   {"id": "<name>", "extract": {"from": "<email>", "schema": "triage_v1"}}
@@ -306,15 +309,17 @@ class Planner:
         self.system = PLANNER_SYSTEM.replace("{categories}", names)
         self.attempts = attempts
 
-    def plan(self, request: str, validate) -> dict:
-        """Ask for a plan; if it fails validation, ask again once with the error."""
+    def plan(self, request: str, validate, context: str = "") -> dict:
+        """Ask for a plan; if it fails validation, ask again once with the error.
+        `context` is the conversation so far (agent/conversation.py): the
+        owner's earlier messages and email references, never email content."""
         schema = {
             "type": "object",
             "properties": {"plan_json": {"type": "string"}},
             "required": ["plan_json"],
             "additionalProperties": False,
         }
-        user = f"Owner's request:\n{request}"
+        user = (f"{context}\n\n" if context else "") + f"Owner's request:\n{request}"
         last_error = ""
         for _ in range(self.attempts):
             prompt = user if not last_error else (

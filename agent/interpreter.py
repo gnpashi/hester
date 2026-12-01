@@ -1,0 +1,477 @@
+"""Interpreter: runs a JSON plan and carries labels through every step.
+
+The plan comes from the planner, which never sees email content. The
+interpreter is ordinary code: it decides nothing about meaning, it only
+
+  * runs steps in order,
+  * gives every value a label and joins labels whenever values combine,
+  * adds the label of whatever a decision depended on (the "pc" label) to
+    everything done under that decision: inside an `if` branch, and inside
+    each `for_each` iteration (the current element's label),
+  * asks the router before every outward action.
+
+Models (the isolated reader and the drafter) are plugged in from outside.
+Whatever they return is labeled by the interpreter from their *inputs*, not
+by anything they say, so a manipulated model cannot launder a label.
+
+Step forms (see SPEC.md, "שפת התוכנית"):
+
+  {"id": "mails", "fetch": {"source": "email", "since": "today 06:00", "unread": true}}
+  {"id": "info", "extract": {"from": "m", "schema": "triage_v1"}}
+  {"id": "reply", "draft": {"kind": "reply", "inputs": ["m", "info.summary"], "instructions": "..."}}
+  {"if": "info.needs_reply", "then": [...], "else": [...]}
+  {"if": {"eq": ["info.category", "work"]}, "then": [...]}
+  {"for_each": "mails", "as": "m", "do": [...]}
+  {"act": {"send_email": {"to": "m.sender", "body": "reply", "subject": {"lit": "Re"}}}}
+  {"act": {"write_app": {"app": {"lit": "budget"}, "data": "info"}}}
+  {"report": ["info.summary"]}
+
+A bare string is a reference to a value. A constant is written {"lit": ...}.
+Names defined inside a branch or a loop body are not visible after it.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Protocol
+
+from .connectors.eml import Item
+from .labels import Label
+from .router import ALLOW, ASK, DENY, Action, Policy, decide, make_always_rule
+from .schemas import DRAFT_KINDS, SCHEMAS, ModelOutputError, validate, validate_draft
+from .store import QUERY_KEYS, MemoryStore
+from .values import Value, deep_label, item_value, literal, render
+
+
+class PlanError(ValueError):
+    """The plan is malformed. Nothing runs."""
+
+
+# ------------------------------------------------------------------ plug-ins
+
+
+class Reader(Protocol):
+    """Isolated model: sees one item, returns fields of a fixed schema, has no tools."""
+
+    def extract(self, source: Item | str, schema: str) -> dict[str, Any]: ...
+
+
+class Drafter(Protocol):
+    """Isolated model: writes text from the inputs it is given, has no tools."""
+
+    def draft(self, kind: str, inputs: list[str], instructions: str) -> str: ...
+
+
+@dataclass(frozen=True)
+class ApprovalRequest:
+    action: str
+    targets: tuple[str, ...]  # the targets no rule covers
+    label: Label
+    reason: str
+    preview: str
+
+
+ONCE, ALWAYS, REJECT = "once", "always", "reject"
+
+
+class Approver(Protocol):
+    def ask(self, request: ApprovalRequest) -> str: ...  # ONCE | ALWAYS | REJECT
+
+
+class RejectAll:
+    """No answer counts as a rejection (SPEC: no reply in time = reject)."""
+
+    def ask(self, request: ApprovalRequest) -> str:
+        return REJECT
+
+
+class Outbox(Protocol):
+    def send_email(self, to: tuple[str, ...], subject: str, body: str) -> None: ...
+    def write_app(self, app: str, data: str) -> None: ...
+
+
+@dataclass
+class RecordingOutbox:
+    """Stage 2 stand-in: records what would have left the system."""
+
+    sent: list[dict] = field(default_factory=list)
+
+    def send_email(self, to: tuple[str, ...], subject: str, body: str) -> None:
+        self.sent.append({"action": "send_email", "to": to, "subject": subject, "body": body})
+
+    def write_app(self, app: str, data: str) -> None:
+        self.sent.append({"action": "write_app", "app": app, "data": data})
+
+
+@dataclass
+class Limits:
+    max_steps: int = 2000
+    max_actions: int = 50
+    max_fetch: int = 200
+    max_depth: int = 8
+
+
+@dataclass
+class RunResult:
+    events: list[dict]
+    reports: list[dict]
+    policy: Policy  # may have gained "approve always" rules during the run
+
+    def acts(self, verdict: str | None = None) -> list[dict]:
+        return [e for e in self.events if e["type"] == "act" and (verdict is None or e["verdict"] == verdict)]
+
+
+# ------------------------------------------------------------------ validation
+
+_NAME = r"[a-z_][a-z0-9_]*"
+_REF = re.compile(rf"^{_NAME}(\.{_NAME})*$")
+_STEP_KINDS = ("fetch", "extract", "draft", "if", "for_each", "act", "report")
+_ACT_FIELDS = {"send_email": {"to", "body", "subject"}, "write_app": {"app", "data"}}
+_ACT_REQUIRED = {"send_email": {"to", "body"}, "write_app": {"app", "data"}}
+
+
+def validate_plan(plan: Any, limits: Limits | None = None) -> None:
+    """Static check before anything runs: known step types, known schemas,
+    every reference defined in scope, no name reused."""
+    limits = limits or Limits()
+    if not isinstance(plan, dict) or set(plan) != {"steps"} or not isinstance(plan["steps"], list):
+        raise PlanError('a plan is {"steps": [...]}')
+    _check_block(plan["steps"], set(), 0, limits)
+
+
+def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> None:
+    if depth > limits.max_depth:
+        raise PlanError("plan is nested too deeply")
+    if not isinstance(steps, list):
+        raise PlanError("a block must be a list of steps")
+    scope = set(scope)  # names defined here do not leak out
+    for step in steps:
+        if not isinstance(step, dict):
+            raise PlanError(f"step must be an object: {step!r}")
+        kinds = [k for k in _STEP_KINDS if k in step]
+        if len(kinds) != 1:
+            raise PlanError(f"step must have exactly one of {_STEP_KINDS}: {step!r}")
+        kind = kinds[0]
+        allowed = {kind, "id"} | {"if": {"then", "else"}, "for_each": {"as", "do"}}.get(kind, set())
+        if set(step) - allowed:
+            raise PlanError(f"{kind}: unexpected keys {sorted(set(step) - allowed)}")
+
+        produces = kind in ("fetch", "extract", "draft")
+        if produces:
+            sid = step.get("id")
+            if not isinstance(sid, str) or not re.fullmatch(_NAME, sid):
+                raise PlanError(f"{kind} needs an id that is a simple name")
+            if sid in scope:
+                raise PlanError(f"name already defined: {sid}")
+        elif "id" in step:
+            raise PlanError(f"{kind} does not take an id")
+
+        body = step[kind]
+        if kind == "fetch":
+            if not isinstance(body, dict) or set(body) - QUERY_KEYS:
+                raise PlanError(f"fetch keys must be among {sorted(QUERY_KEYS)}")
+        elif kind == "extract":
+            if not isinstance(body, dict) or set(body) != {"from", "schema"}:
+                raise PlanError("extract needs exactly 'from' and 'schema'")
+            _check_ref(body["from"], scope)
+            if body["schema"] not in SCHEMAS:
+                raise PlanError(f"unknown schema: {body['schema']}")
+        elif kind == "draft":
+            if not isinstance(body, dict) or set(body) - {"kind", "inputs", "instructions"}:
+                raise PlanError("draft takes 'kind', 'inputs' and optional 'instructions'")
+            if body.get("kind") not in DRAFT_KINDS:
+                raise PlanError(f"draft kind must be one of {sorted(DRAFT_KINDS)}")
+            inputs = body.get("inputs")
+            if not isinstance(inputs, list) or not inputs:
+                raise PlanError("draft needs a non-empty list of inputs")
+            for ref in inputs:
+                _check_operand(ref, scope)
+            if not isinstance(body.get("instructions", ""), str):
+                raise PlanError("draft instructions must be text")
+        elif kind == "if":
+            _check_condition(body, scope)
+            if "then" not in step:
+                raise PlanError("if needs 'then'")
+            _check_block(step["then"], scope, depth + 1, limits)
+            _check_block(step.get("else", []), scope, depth + 1, limits)
+        elif kind == "for_each":
+            _check_ref(body, scope)
+            name = step.get("as")
+            if not isinstance(name, str) or not re.fullmatch(_NAME, name) or name in scope:
+                raise PlanError("for_each needs 'as' with a new simple name")
+            if "do" not in step:
+                raise PlanError("for_each needs 'do'")
+            _check_block(step["do"], scope | {name}, depth + 1, limits)
+        elif kind == "act":
+            if not isinstance(body, dict) or len(body) != 1:
+                raise PlanError("act takes exactly one action")
+            (action, args), = body.items()
+            if action not in _ACT_FIELDS:
+                raise PlanError(f"unknown action: {action}")
+            if not isinstance(args, dict) or set(args) - _ACT_FIELDS[action] or _ACT_REQUIRED[action] - set(args):
+                raise PlanError(f"{action} takes {sorted(_ACT_FIELDS[action])}, requires {sorted(_ACT_REQUIRED[action])}")
+            for operand in args.values():
+                _check_operand(operand, scope)
+        elif kind == "report":
+            if not isinstance(body, list) or not body:
+                raise PlanError("report takes a non-empty list")
+            for operand in body:
+                _check_operand(operand, scope)
+
+        if produces:
+            scope.add(step["id"])
+
+
+def _check_ref(ref: Any, scope: set[str]) -> None:
+    if not isinstance(ref, str) or not _REF.match(ref):
+        raise PlanError(f"bad reference: {ref!r}")
+    if ref.split(".")[0] not in scope:
+        raise PlanError(f"undefined name: {ref.split('.')[0]}")
+
+
+def _check_operand(operand: Any, scope: set[str]) -> None:
+    if isinstance(operand, dict):
+        if set(operand) != {"lit"}:
+            raise PlanError(f"a constant is written {{\"lit\": ...}}: {operand!r}")
+        if not isinstance(operand["lit"], (str, int, bool, list)) or (
+            isinstance(operand["lit"], list) and not all(isinstance(x, str) for x in operand["lit"])
+        ):
+            raise PlanError(f"bad constant: {operand!r}")
+        return
+    _check_ref(operand, scope)
+
+
+def _check_condition(cond: Any, scope: set[str]) -> None:
+    if isinstance(cond, str):
+        _check_ref(cond, scope)
+        return
+    if isinstance(cond, dict) and set(cond) == {"eq"}:
+        pair = cond["eq"]
+        if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[1], (str, bool, int)):
+            _check_ref(pair[0], scope)
+            return
+    raise PlanError(f'condition must be a reference or {{"eq": [ref, constant]}}: {cond!r}')
+
+
+# ------------------------------------------------------------------ execution
+
+
+class _Abort(Exception):
+    pass
+
+
+class Interpreter:
+    def __init__(
+        self,
+        *,
+        policy: Policy,
+        store: MemoryStore,
+        reader: Reader,
+        drafter: Drafter,
+        outbox: Outbox,
+        approver: Approver | None = None,
+        now: datetime,
+        limits: Limits | None = None,
+    ) -> None:
+        self.policy = policy
+        self.store = store
+        self.reader = reader
+        self.drafter = drafter
+        self.outbox = outbox
+        self.approver = approver or RejectAll()
+        self.now = now
+        self.limits = limits or Limits()
+
+    def run(self, plan: dict) -> RunResult:
+        validate_plan(plan, self.limits)
+        self._events: list[dict] = []
+        self._reports: list[dict] = []
+        self._steps = 0
+        self._actions = 0
+        try:
+            self._block(plan["steps"], {}, Label.empty())
+        except (_Abort, ModelOutputError) as e:
+            self._events.append({"type": "aborted", "reason": str(e)})
+        return RunResult(self._events, self._reports, self.policy)
+
+    # -------------------------------------------------------------- blocks
+
+    def _block(self, steps: list[dict], env: dict[str, Value], pc: Label) -> None:
+        env = dict(env)  # names defined in this block stay in it
+        for step in steps:
+            self._steps += 1
+            if self._steps > self.limits.max_steps:
+                raise _Abort("step limit reached")
+            if "fetch" in step:
+                env[step["id"]] = self._fetch(step["fetch"]).joined(pc)
+            elif "extract" in step:
+                env[step["id"]] = self._extract(step["extract"], env, pc)
+            elif "draft" in step:
+                env[step["id"]] = self._draft(step["draft"], env, pc)
+            elif "if" in step:
+                taken, cond_label = self._condition(step["if"], env)
+                branch = step["then"] if taken else step.get("else", [])
+                self._block(branch, env, pc | cond_label)
+            elif "for_each" in step:
+                self._for_each(step, env, pc)
+            elif "act" in step:
+                self._act(step["act"], env, pc)
+            elif "report" in step:
+                values = [self._operand(o, env) for o in step["report"]]
+                self._reports.append({
+                    "text": "\n".join(render(v) for v in values),
+                    "label": Label.union(pc, *(deep_label(v) for v in values)).to_dict(),
+                })
+
+    def _for_each(self, step: dict, env: dict[str, Value], pc: Label) -> None:
+        seq = self._ref(step["for_each"], env)
+        if not isinstance(seq.data, list):
+            raise _Abort(f"for_each over a non-list: {step['for_each']}")
+        for element in seq.data:
+            # The iteration runs because this element exists: everything done
+            # in it depends on the element (and on the list as a whole).
+            elem = element.joined(seq.label)
+            child = dict(env)
+            child[step["as"]] = elem
+            try:
+                self._block(step["do"], child, pc | seq.label | elem.label)
+            except ModelOutputError as e:
+                self._events.append({
+                    "type": "model_error", "error": str(e),
+                    "label": (pc | elem.label).to_dict(),
+                })
+
+    # -------------------------------------------------------------- steps
+
+    def _fetch(self, q: dict) -> Value:
+        query = dict(q)
+        for key in ("since", "until"):
+            if key in query:
+                query[key] = self._time(query[key])
+        query["limit"] = min(int(query.get("limit", self.limits.max_fetch)), self.limits.max_fetch)
+        items = self.store.query(**query)
+        # The query itself is plan text (no label). Each element carries its own.
+        return Value([item_value(i) for i in items], Label.empty())
+
+    def _extract(self, body: dict, env: dict[str, Value], pc: Label) -> Value:
+        src = self._ref(body["from"], env)
+        source: Item | str = src.item if src.item is not None else render(src)
+        output = validate(body["schema"], self.reader.extract(source, body["schema"]))
+        lab = deep_label(src) | pc
+        return Value({k: Value(v, lab) for k, v in output.items()}, lab)
+
+    def _draft(self, body: dict, env: dict[str, Value], pc: Label) -> Value:
+        inputs = [self._operand(o, env) for o in body["inputs"]]
+        text = validate_draft(
+            self.drafter.draft(body["kind"], [render(v) for v in inputs], body.get("instructions", ""))
+        )
+        return Value(text, Label.union(pc, *(deep_label(v) for v in inputs)))
+
+    def _condition(self, cond: Any, env: dict[str, Value]) -> tuple[bool, Label]:
+        if isinstance(cond, str):
+            v = self._ref(cond, env)
+            if not isinstance(v.data, bool):
+                raise _Abort(f"if on a non-boolean: {cond}")
+            return v.data, v.label
+        ref, const = cond["eq"]
+        v = self._ref(ref, env)
+        if isinstance(v.data, (list, dict)):
+            raise _Abort(f"if compares a structured value: {ref}")
+        return v.data == const, v.label
+
+    def _act(self, body: dict, env: dict[str, Value], pc: Label) -> None:
+        (action, args), = body.items()
+        self._actions += 1
+        if self._actions > self.limits.max_actions:
+            raise _Abort("action limit reached")
+        operands = {k: self._operand(v, env) for k, v in args.items()}
+        label = Label.union(pc, *(deep_label(v) for v in operands.values()))
+
+        event = {"type": "act", "action": action, "label": label.to_dict()}
+        try:
+            if action == "send_email":
+                targets = tuple(self._strings(operands["to"]))
+                subject = render(operands["subject"]) if "subject" in operands else ""
+                body_text = render(operands["body"])
+                preview = f"To: {', '.join(targets)}\nSubject: {subject}\n\n{body_text}"
+            else:
+                targets = (render(operands["app"]),)
+                body_text = render(operands["data"])
+                preview = f"App: {targets[0]}\n\n{body_text}"
+            event["targets"] = list(targets)
+            per_target = [decide(self.policy, Action(action, (t,)), label) for t in targets]
+        except ValueError as e:  # no usable destination, e.g. an email without a sender
+            self._events.append({**event, "targets": [], "verdict": DENY, "rule_ids": [], "reason": str(e)})
+            return
+
+        denied = [d for d in per_target if d.verdict == DENY]
+        asking = [d for d in per_target if d.verdict == ASK]
+        rule_ids = sorted({r for d in per_target for r in d.rule_ids})
+
+        if denied:
+            self._events.append({**event, "verdict": DENY, "rule_ids": sorted({r for d in denied for r in d.rule_ids}),
+                                 "reason": denied[0].reason})
+            return
+
+        approval = None
+        if asking:
+            request = ApprovalRequest(
+                action, tuple(d.target for d in asking), label,
+                "; ".join(d.reason for d in asking), preview,
+            )
+            approval = self.approver.ask(request)
+            if approval == ALWAYS:
+                for d in asking:
+                    rule = make_always_rule(self.policy, action, d.target, label, self.now.date().isoformat())
+                    self.policy = self.policy.with_rule(rule)
+                    rule_ids.append(rule.id)
+            elif approval != ONCE:
+                self._events.append({**event, "verdict": ASK, "approval": REJECT, "rule_ids": rule_ids,
+                                     "reason": request.reason})
+                return
+
+        if action == "send_email":
+            self.outbox.send_email(targets, subject, body_text)
+        else:
+            self.outbox.write_app(targets[0], body_text)
+        self._events.append({**event, "verdict": ALLOW if approval is None else ASK,
+                             "approval": approval, "rule_ids": rule_ids, "sent": True})
+
+    # -------------------------------------------------------------- values
+
+    def _ref(self, ref: str, env: dict[str, Value]) -> Value:
+        head, *path = ref.split(".")
+        value = env[head]  # validate_plan guarantees it is defined
+        for name in path:
+            if not isinstance(value.data, dict) or name not in value.data:
+                raise _Abort(f"no field '{name}' in {ref}")
+            value = value.data[name].joined(value.label)
+        return value
+
+    def _operand(self, operand: Any, env: dict[str, Value]) -> Value:
+        if isinstance(operand, dict):
+            data = operand["lit"]
+            return literal([literal(x) for x in data] if isinstance(data, list) else data)
+        return self._ref(operand, env)
+
+    def _strings(self, value: Value) -> list[str]:
+        if isinstance(value.data, str):
+            return [value.data]
+        if isinstance(value.data, list) and all(isinstance(v.data, str) for v in value.data):
+            return [v.data for v in value.data]
+        raise ValueError("recipients must be text or a list of text")
+
+    def _time(self, spec: Any) -> datetime:
+        if not isinstance(spec, str):
+            raise _Abort(f"bad time: {spec!r}")
+        m = re.fullmatch(r"(today|yesterday) (\d{1,2}):(\d{2})", spec.strip())
+        if m:
+            day = self.now.date() - timedelta(days=1 if m[1] == "yesterday" else 0)
+            return datetime(day.year, day.month, day.day, int(m[2]), int(m[3]), tzinfo=self.now.tzinfo)
+        try:
+            t = datetime.fromisoformat(spec)
+        except ValueError:
+            raise _Abort(f"bad time: {spec!r}") from None
+        return t if t.tzinfo else t.replace(tzinfo=self.now.tzinfo)

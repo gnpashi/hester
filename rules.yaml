@@ -11,12 +11,14 @@ rules:
     require:
       sender_verified: true
 
-  # Bank emails may be written into the budget app.
+  # Bank emails may be written into the budget app, only if really from the bank.
   - id: bank-to-budget
     allow:
       action: write_app
       app: budget
       categories: [bank]
+    require:
+      sender_verified: true
 
   # Bank data never leaves by email or HTTP. Deny always wins.
   - id: bank-never-out

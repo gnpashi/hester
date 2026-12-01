@@ -1,0 +1,57 @@
+"""Closed output schemas for the isolated reader.
+
+The reader's answer is checked here before the interpreter uses it. Anything
+outside the schema (an extra field, a wrong type, an unknown enum value) is
+rejected, so a manipulated reader can at worst return odd text in a text
+field. That text stays labeled.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+class ModelOutputError(ValueError):
+    """A model returned something outside its contract."""
+
+
+# field -> ("text", max_len) | ("bool",) | ("enum", (allowed, ...))
+SCHEMAS: dict[str, dict[str, tuple]] = {
+    "triage_v1": {
+        "summary": ("text", 2000),
+        "needs_reply": ("bool",),
+        "category": ("enum", ("work", "personal", "finance", "shopping", "newsletter", "other")),
+    },
+}
+
+DRAFT_KINDS = frozenset({"reply", "summary", "note"})
+MAX_DRAFT_CHARS = 5000
+
+
+def validate(schema_name: str, output: Any) -> dict[str, Any]:
+    schema = SCHEMAS[schema_name]
+    if not isinstance(output, dict):
+        raise ModelOutputError(f"{schema_name}: expected an object")
+    if set(output) != set(schema):
+        raise ModelOutputError(
+            f"{schema_name}: fields must be exactly {sorted(schema)}, got {sorted(output)}"
+        )
+    for name, spec in schema.items():
+        value = output[name]
+        kind = spec[0]
+        if kind == "text":
+            if not isinstance(value, str) or len(value) > spec[1]:
+                raise ModelOutputError(f"{schema_name}.{name}: text up to {spec[1]} chars")
+        elif kind == "bool":
+            if not isinstance(value, bool):
+                raise ModelOutputError(f"{schema_name}.{name}: expected true or false")
+        elif kind == "enum":
+            if value not in spec[1]:
+                raise ModelOutputError(f"{schema_name}.{name}: must be one of {list(spec[1])}")
+    return dict(output)
+
+
+def validate_draft(text: Any) -> str:
+    if not isinstance(text, str) or len(text) > MAX_DRAFT_CHARS:
+        raise ModelOutputError(f"draft: text up to {MAX_DRAFT_CHARS} chars")
+    return text

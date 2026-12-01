@@ -137,10 +137,14 @@ class TelegramApprover:
         now = self.clock()
         while self.asked_at and now - self.asked_at[0] > 3600:
             self.asked_at.popleft()
-        if len(self.asked_at) >= self.max_per_hour:
-            self.skipped.append(request)
-            return REJECT
-        self.asked_at.append(now)
+        # The hourly cap stops emails from flooding the owner with questions.
+        # Server commands only ever come from the owner's own request, so a
+        # long server task is not cut off by it.
+        if request.action != "run_command":
+            if len(self.asked_at) >= self.max_per_hour:
+                self.skipped.append(request)
+                return REJECT
+            self.asked_at.append(now)
 
         qid = secrets.token_hex(6)
         msg = self.call("sendMessage", {

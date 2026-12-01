@@ -170,6 +170,14 @@ def make_host(cfg: dict):
     return HostCommands(**hc)
 
 
+def server_for(cfg: dict, host, client=None):
+    """The server agent, when server commands are on."""
+    if host is None:
+        return None
+    from .server_agent import ServerAgent
+    return ServerAgent(client or OpenRouterClient(ModelConfig(**cfg.get("models", {}))), host)
+
+
 def open_state(cfg: dict) -> State:
     return State(cfg["_base"] / cfg.get("state", "state.sqlite"))
 
@@ -209,12 +217,14 @@ def _run_once(cfg: dict, request: str, plan: dict, *, approver, reader, drafter,
         if again:
             state.forget_rejections()
         policy, store, outbox, model_cfg, now = build(cfg, interactive=False, seen_ids=state.seen_ids())
+        client = None
         if reader is None or drafter is None:
             client = OpenRouterClient(model_cfg)
             reader, drafter = reader or Reader(client), drafter or Drafter(client)
+        host = make_host(cfg)
         result = Interpreter(policy=policy, store=store, reader=reader, drafter=drafter, outbox=outbox,
                              approver=approver, now=now, memory=state, mailbox=make_mailbox(cfg),
-                             host=make_host(cfg)).run(plan)
+                             host=host, server=server_for(cfg, host, client)).run(plan)
         if hasattr(approver, "finish"):
             approver.finish()
         state.finish_items(result.fetched, result.failed, now)
@@ -594,7 +604,9 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
     drafts = getattr(outbox, "kind", "") == "draft"
     sent_word = "drafted" if drafts else "sent"
     commands = [e for e in acts if e.get("sent") and e["action"] == "run_command"]
-    sent = [e for e in acts if e.get("sent") and e["action"] not in MAILBOX_ACTIONS and e["action"] != "run_command"]
+    tasks = [e for e in acts if e.get("sent") and e["action"] == "server_task"]
+    server_acts = ("run_command", "server_task")
+    sent = [e for e in acts if e.get("sent") and e["action"] not in MAILBOX_ACTIONS and e["action"] not in server_acts]
     tidied = [e for e in acts if e.get("sent") and e["action"] in MAILBOX_ACTIONS]
     blocked = [e for e in acts if e["verdict"] == "deny"]
     waiting = [e for e in acts if e.get("approval") == REJECT]
@@ -604,7 +616,8 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
     lines = [f"{sent_word} {len(sent)} · blocked {len(blocked)} · not approved {len(waiting)} · "
              f"failed {len(failed)} · done before {len(repeats)} · skipped {len(skipped)}"
              + (f" · mailbox changes {len(tidied)}" if tidied else "")
-             + (f" · commands {len(commands)}" if commands else "")]
+             + (f" · commands {len(commands) + sum(len(e.get('steps', [])) for e in tasks)}"
+                if commands or tasks else "")]
     if not full:
         return lines
     for title, group in ((sent_word, sent), ("blocked", blocked), ("not approved", waiting), ("failed", failed)):
@@ -617,6 +630,10 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
     for e in commands:
         lines.append(f"\n$ {e.get('command', '')}\n{e.get('output', '').rstrip()}"
                      + (f"\n(exit {e['exit']})" if e.get("exit") else ""))
+    for e in tasks:
+        ran = [f"  $ {s['command']}" + (" (not approved)" if s.get("rejected") else
+                                       f" (exit {s['exit']})" if s.get("exit") else "") for s in e.get("steps", [])]
+        lines.append("\n" + e.get("answer", "") + (("\n\ncommands:\n" + "\n".join(ran)) if ran else ""))
     if drafts and sent:
         lines.append("  the drafts are in your mailbox: read them and press Send yourself")
     if skipped:

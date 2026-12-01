@@ -17,7 +17,7 @@ from typing import Iterator
 from .interpreter import RunResult
 
 _ACT_FIELDS = ("action", "targets", "verdict", "approval", "rule_ids", "sent", "error", "reason", "label",
-               "previous", "command", "exit")  # a command, never its output
+               "previous", "command", "exit", "task", "steps")  # commands, never their output
 
 
 def write_run(path: str | Path, *, request: str, plan: dict, result: RunResult,

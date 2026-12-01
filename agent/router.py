@@ -46,6 +46,7 @@ DESTINATION_FIELD = {
     "http_request": "host",
     "label": "tag",  # optional in rules: no `tag` = any tag
     "run_command": None,  # a command on the owner's server: always asked, see interpreter
+    "server_task": None,  # a task for the server agent: each of its commands is asked
     "archive": None,  # the destination is the email itself
     "mark_read": None,
     "trash": None,

@@ -181,9 +181,15 @@ or without Docker, `python -m agent setup` then `python -m agent bot`.
 `./hester commands on` (or "yes" during the install) lets you manage the
 server from Telegram:
 
-> You: how much disk space is left?
-> Hester: Run on the server: `df -h` → [Approve once] [Reject]
-> You: Approve → the output comes back in the chat.
+> You: the website is down, fix it
+> Hester: Server task, step 1: is nginx running? `systemctl status nginx` → [Approve once] [Reject]
+> You: Approve
+> Hester: step 2: `systemctl restart nginx` → Approve
+> Hester: nginx had stopped; I restarted it and it's up. Commands: …
+
+Server work goes to a **separate server agent** that works in steps (run a
+command, read the output, choose the next), up to 12 commands a task. It
+never sees email: it gets only your request and the server's own output.
 
 Why an email can never do this:
 - The command must be fixed text the planner wrote from **your** message. It

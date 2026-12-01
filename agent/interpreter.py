@@ -172,11 +172,12 @@ _REF = re.compile(rf"^{_NAME}(\.{_NAME})*$")
 _STEP_KINDS = ("fetch", "extract", "draft", "if", "for_each", "act", "report")
 _ACT_FIELDS = {"send_email": {"to", "body", "subject", "in_reply_to"}, "write_app": {"app", "data"},
                "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"},
-               "run_command": {"command"}}
+               "run_command": {"command"}, "server_task": {"task"}}
 _ACT_REQUIRED = {"send_email": {"to", "body"}, "write_app": {"app", "data"},
                  "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"},
-                 "run_command": {"command"}}
+                 "run_command": {"command"}, "server_task": {"task"}}
 MAX_COMMAND_CHARS = 2000
+_SERVER_ACTIONS = frozenset({"run_command", "server_task"})
 # A server command is the most powerful action there is, so three locks:
 #   1. the plan must write it as a constant ({"lit": ...}): no reference, so no
 #      email data can be put into it, not even by a planner that was fooled;
@@ -275,11 +276,12 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
                 raise PlanError(f"unknown action: {action}")
             if not isinstance(args, dict) or set(args) - _ACT_FIELDS[action] or _ACT_REQUIRED[action] - set(args):
                 raise PlanError(f"{action} takes {sorted(_ACT_FIELDS[action])}, requires {sorted(_ACT_REQUIRED[action])}")
-            if action == "run_command":
-                cmd = args["command"]
+            if action in _SERVER_ACTIONS:
+                field_name = "command" if action == "run_command" else "task"
+                cmd = args[field_name]
                 if not (isinstance(cmd, dict) and set(cmd) == {"lit"} and isinstance(cmd["lit"], str)
                         and cmd["lit"].strip() and len(cmd["lit"]) <= MAX_COMMAND_CHARS):
-                    raise PlanError('run_command takes a fixed command: {"command": {"lit": "df -h"}}')
+                    raise PlanError(f'{action} takes fixed text: {{"{field_name}": {{"lit": "..."}}}}')
             for operand in args.values():
                 _check_operand(operand, scope)
         elif kind == "report":
@@ -345,8 +347,10 @@ class Interpreter:
         memory=None,  # agent.state.State: what earlier runs sent or had rejected
         mailbox: Mailbox | None = None,
         host=None,  # agent.connectors.host.HostCommands: runs approved commands on the server
+        server=None,  # agent.server_agent.ServerAgent: works on the server in steps
     ) -> None:
         self.host = host
+        self.server = server
         self.memory = memory
         self.mailbox = mailbox if mailbox is not None else RecordingMailbox()
         self.policy = policy
@@ -500,10 +504,10 @@ class Interpreter:
                 targets = (tag,) if action == "label" else (item.id,)
                 preview = (f"{_MAILBOX_VERB[action]}{' as ' + repr(tag) if tag else ''}:\n"
                            f"From: {item.display_name} <{item.sender}>\nSubject: {item.subject}")
-            elif action == "run_command":
+            elif action in _SERVER_ACTIONS:
                 if label.sources:
                     raise ValueError("a server command can only come from your own request, never from an email")
-                command = render(operands["command"])
+                command = render(operands["command" if action == "run_command" else "task"])
                 targets = ("server",)
                 preview = f"Run on the server:\n\n{command}"
             else:
@@ -518,6 +522,8 @@ class Interpreter:
 
         denied = [d for d in per_target if d.verdict == DENY]
         asking = [d for d in per_target if d.verdict == ASK or action == "run_command"]
+        if action == "server_task":
+            asking = []  # handing over is not asked: every command the server agent wants is
         rule_ids = sorted({r for d in per_target for r in d.rule_ids})
 
         if denied:
@@ -526,7 +532,8 @@ class Interpreter:
             return
 
         # Commands are not remembered: "df -h" today is not a repeat of yesterday's.
-        key = action_key(action, targets, label.sources) if self.memory is not None and action != "run_command" else None
+        key = (action_key(action, targets, label.sources)
+               if self.memory is not None and action not in _SERVER_ACTIONS else None)
         previous = self.memory.done(key) if key else None
         if previous:
             # Already sent in an earlier run, or the owner already said no: don't do or ask it again.
@@ -565,11 +572,18 @@ class Interpreter:
                 getattr(self.mailbox, action)(item.id)
             elif action == "run_command":
                 if self.host is None:
-                    raise RuntimeError("server commands are not set up on this Hester")
+                    raise RuntimeError("server commands are off: on the server run ./hester commands on")
                 # The output goes only into the summary for the owner: it is
                 # not a value the plan can pass on to another action.
                 event["command"] = command
                 event["exit"], event["output"] = self.host.run(command)
+            elif action == "server_task":
+                if self.server is None:
+                    raise RuntimeError("server commands are off: on the server run ./hester commands on")
+                done = self.server.run(command, self.approver)
+                event["task"], event["answer"] = command, done.answer
+                event["steps"] = [{"command": s["command"], "exit": s.get("exit"), "rejected": s.get("rejected", False)}
+                                  for s in done.steps]
             else:
                 self.outbox.write_app(targets[0], body_text)
         except Exception as e:  # delivery failed, or the outbox's own safety net refused

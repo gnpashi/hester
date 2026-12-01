@@ -119,7 +119,7 @@ def test_without_server_commands_set_up_it_fails_clearly():
     result = Interpreter(policy=POLICY, store=MemoryStore(ITEMS), reader=ManifestReader(), drafter=LeakyDrafter(),
                          outbox=RecordingOutbox(), approver=ScriptedApprover(ONCE), now=NOW).run({"steps": [cmd("ls")]})
     (e,) = result.acts()
-    assert e["sent"] is False and "not set up" in e["error"]
+    assert e["sent"] is False and "commands on" in e["error"]
 
 
 def test_telegram_offers_no_always_button_for_commands():

@@ -39,6 +39,15 @@ def write_run(path: str | Path, *, request: str, plan: dict, result: RunResult,
     return run_id
 
 
+def write_error(path: str | Path, *, request: str, error: BaseException, stage: str,
+                now: datetime | None = None) -> None:
+    """A run that crashed. Only the error's type and a short message: no mail."""
+    ts = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+    message = " ".join(str(error).split())[:300]
+    _append(path, [{"ts": ts, "type": "error", "stage": stage, "request": request,
+                    "error": f"{type(error).__name__}: {message}"}])
+
+
 def write_rule_removed(path: str | Path, rule_id: str, now: datetime | None = None) -> None:
     write_rule_event(path, "rule_removed", rule_id, now)
 
@@ -74,6 +83,8 @@ def format_entry(e: dict) -> str:
         return f"    {t.replace('_', ' ')}: {e['rule_id']}" if "run" in e else f"{e['ts']}  {t.replace('_', ' ')}: {e['rule_id']}"
     if t == "report":
         return f"    report [{', '.join(e['label'].get('categories', [])) or '-'}]"
+    if t == "error":
+        return f"{e['ts']}  CRASHED while {e['stage']}: {e['request'] or '(plan file)'}\n    {e['error']}"
     return f"    {t}: {e.get('error') or e.get('reason')}"
 
 

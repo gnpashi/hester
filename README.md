@@ -141,6 +141,27 @@ run suggest (and only suggest):
 - merging rules that differ only in their recipients (the merged rule allows
   exactly the same, never a wildcard).
 
+## On a server (Docker), for several people
+
+One container per person, each with its own folder (config, rules, secrets,
+memory). See the comments at the top of `docker-compose.yml`. In short:
+
+```
+docker compose build
+mkdir -p users/dana && sudo chown 10001 users/dana
+docker run --rm -v "$PWD/users/dana:/data" hester:latest init /data --email dana@gmail.com
+# fill users/dana/.env, add a hester-dana service, Dana messages her bot, then:
+docker compose run --rm hester-dana telegram setup --config /data/config.yaml
+docker compose up -d hester-dana
+```
+
+- Each person needs their **own Telegram bot**: one bot serves one running Hester.
+- Their mail passes through your server and on to OpenRouter. Tell them.
+- No ports to open: the bot long-polls Telegram.
+
+Without Docker, the same folder works directly:
+`python -m agent init ./dana --email dana@gmail.com`.
+
 ## Approvals on Telegram
 
 1. Create a bot with @BotFather and put `TELEGRAM_BOT_TOKEN=...` in `.env`.

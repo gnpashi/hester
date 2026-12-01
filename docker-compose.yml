@@ -1,0 +1,35 @@
+# One service per pilot user. Each person gets their own folder under users/
+# (git-ignored), their own Gmail app password and their own Telegram bot.
+#
+# Add a person (Linux server):
+#   docker compose build
+#   mkdir -p users/dana && sudo chown 10001 users/dana     # the container runs as uid 10001
+#   docker run --rm -v "$PWD/users/dana:/data" hester:latest init /data --email dana@gmail.com
+#   edit users/dana/.env           (OpenRouter key, Gmail app password, bot token)
+#   copy the hester-example block below as hester-dana, pointing at ./users/dana
+#   (Dana sends any message to her bot)
+#   docker compose run --rm hester-dana telegram setup --config /data/config.yaml
+#   docker compose up -d hester-dana
+#
+# Logs:   docker compose logs -f hester-dana
+# Rules:  docker compose run --rm hester-dana rules list --config /data/config.yaml
+
+x-hester: &hester
+  build: .
+  image: hester:latest
+  restart: unless-stopped
+  # Long-polls Telegram and talks to Gmail and OpenRouter; no ports to open.
+
+services:
+  hester-example:
+    <<: *hester
+    volumes:
+      - ./users/example:/data
+
+  # Optional: run a request by itself every 15 minutes, next to the bot.
+  # Same folder, so the memory is shared and nothing is done twice.
+  # hester-example-watch:
+  #   <<: *hester
+  #   volumes:
+  #     - ./users/example:/data
+  #   command: ["watch", "Draft replies to new emails that need one", "--every", "15", "--config", "/data/config.yaml"]

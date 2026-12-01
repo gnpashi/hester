@@ -13,6 +13,7 @@
     python -m agent rules merge <id> <id> ...         # one rule for several destinations
     python -m agent log --last 20                     # what left, what was blocked
     python -m agent telegram setup | telegram test    # approvals on Telegram
+    python -m agent init <folder> --email you@gmail.com   # a ready folder for one person
 
 The config says where mail comes from (the test corpus or an IMAP mailbox)
 and where it goes (recorded only, drafts in the mailbox, or SMTP behind an
@@ -73,6 +74,7 @@ def load_config(path: str) -> dict:
     cfg = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     base = Path(path).resolve().parent
     cfg["_base"] = base
+    cfg["_file"] = Path(path).name
     return cfg
 
 
@@ -164,9 +166,28 @@ def make_plan(cfg: dict, request: str, client) -> dict:
     return Planner(client, categories.names()).plan(request, validate_plan)
 
 
+def logged(cfg: dict, request: str, stage: str, fn):
+    """Run fn(); if it raises, write the error to the flow log first, so a
+    crashed run never disappears without a trace."""
+    try:
+        return fn()
+    except Exception as e:
+        try:
+            flowlog.write_error(log_path(cfg), request=request, error=e, stage=stage)
+        except Exception:
+            pass  # the log itself failing must not hide the real error
+        raise
+
+
 def run_once(cfg: dict, request: str, plan: dict, *, approver, reader=None, drafter=None, again: bool = False):
     """One run: fetch, run the plan, remember what happened, log it.
-    Returns (result, outbox, ids of rules added by "approve always")."""
+    Returns (result, outbox, ids of rules added by "approve always").
+    If it crashes, the error is written to the flow log and raised again."""
+    return logged(cfg, request, "running",
+                  lambda: _run_once(cfg, request, plan, approver=approver, reader=reader, drafter=drafter, again=again))
+
+
+def _run_once(cfg: dict, request: str, plan: dict, *, approver, reader, drafter, again: bool):
     state = open_state(cfg)
     try:
         if again:
@@ -213,7 +234,13 @@ def main(argv: list[str] | None = None) -> int:
     tg = sub.add_parser("telegram", help="set up or test Telegram approvals")
     tg.add_argument("action", choices=["setup", "test"])
     tg.add_argument("--config", default="config.yaml")
+    init = sub.add_parser("init", help="create a ready folder for one person (config, rules, .env)")
+    init.add_argument("folder")
+    init.add_argument("--email", required=True, help="the Gmail address Hester will work on")
     args = parser.parse_args(argv)
+
+    if args.cmd == "init":
+        return init_command(args.folder, args.email)
 
     cfg = load_config(args.config)
     if args.cmd == "telegram":
@@ -238,7 +265,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if not args.request:
             raise SystemExit("give a request, or --plan-file")
-        plan = make_plan(cfg, args.request, OpenRouterClient(ModelConfig(**cfg.get("models", {}))))
+        plan = logged(cfg, args.request, "planning",
+                      lambda: make_plan(cfg, args.request, OpenRouterClient(ModelConfig(**cfg.get("models", {})))))
 
     print("plan:")
     print(json.dumps(plan, ensure_ascii=False, indent=2))
@@ -334,7 +362,7 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
                 continue
             approver.say("עובד על זה…")
             try:
-                plan = plan_for(text)
+                plan = logged(cfg, text, "planning", lambda: plan_for(text))
                 result, outbox, added = run_once(cfg, text, plan, approver=approver, reader=reader, drafter=drafter)
                 lines = summary_lines(result, outbox, full=True)
                 lines += [f"נשמר כלל: {r}" for r in added]
@@ -352,7 +380,7 @@ def make_approver(cfg: dict, *, interactive: bool, reject_all: bool):
     approvals = cfg.get("approvals", {"type": "console"})
     kind = approvals.get("type", "console")
     if kind == "telegram":
-        if "chat_id" not in approvals:
+        if not approvals.get("chat_id"):
             raise SystemExit("config: approvals.chat_id is missing; run: python -m agent telegram setup")
         return TelegramApprover(
             call=http_call(token_from_env(approvals.get("token_env", "TELEGRAM_BOT_TOKEN"))),
@@ -378,7 +406,13 @@ def telegram_command(cfg: dict, action: str) -> int:
             return 1
         for chat_id, name in chats:
             print(f"chat_id {chat_id}  ({name})")
-        print("\nput it in the config:\napprovals:\n  type: telegram\n  chat_id: <the number above>")
+        path = cfg["_base"] / cfg.get("_file", "config.yaml")
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        if len(chats) == 1 and text.count("chat_id: 0\n") == 1:
+            path.write_text(text.replace("chat_id: 0\n", f"chat_id: {chats[0][0]}\n"), encoding="utf-8")
+            print(f"\nsaved chat_id {chats[0][0]} in {path.name}")
+        else:
+            print("\nput it in the config:\napprovals:\n  type: telegram\n  chat_id: <the number above>")
         return 0
     # test: one sample question, nothing is sent anywhere
     approver = make_approver(cfg, interactive=False, reject_all=False)
@@ -392,6 +426,22 @@ def telegram_command(cfg: dict, action: str) -> int:
         reason="this is a test question; nothing will be sent", preview="To: someone@example.com\n\nHello!",
     )
     print(f"answer: {approver.ask(sample)}")
+    return 0
+
+
+def init_command(folder: str, email: str) -> int:
+    from .setup import init_folder
+
+    try:
+        made = init_folder(folder, email)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(f"{folder}: created {', '.join(made) or 'nothing (everything was already there)'}")
+    print("next:\n"
+          "  1. fill in .env in that folder (OpenRouter key, Gmail app password, Telegram bot token)\n"
+          "  2. send any message to the Telegram bot, then: python -m agent telegram setup --config <folder>/config.yaml\n"
+          "  3. python -m agent bot --config <folder>/config.yaml")
     return 0
 
 

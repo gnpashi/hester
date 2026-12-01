@@ -6,3 +6,4 @@ config.imap.yaml
 .env
 flows.jsonl
 state.sqlite
+users/

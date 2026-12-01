@@ -1,0 +1,15 @@
+# Keep secrets, personal data and dev files out of the image.
+.git
+.venv
+**/__pycache__
+.pytest_cache
+.env
+*.local.yaml
+config.imap.yaml
+config.yaml
+flows.jsonl
+state.sqlite
+rules/auto.yaml
+users/
+tests/
+bench/

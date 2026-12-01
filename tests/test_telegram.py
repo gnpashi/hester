@@ -76,7 +76,8 @@ def test_buttons(choice, expected):
     sent = bot.calls[0][1]
     assert sent["chat_id"] == OWNER and "parse_mode" not in sent  # plain text only
     assert sent["link_preview_options"] == {"is_disabled": True}
-    assert [b["text"] for b in sent["reply_markup"]["inline_keyboard"][0]] == ["אשר פעם אחת", "אשר תמיד", "דחה"]
+    rows = sent["reply_markup"]["inline_keyboard"]
+    assert [[b["text"] for b in row] for row in rows] == [["אשר פעם אחת"], ["אשר תמיד"], ["דחה"]]  # one per row
 
 
 def test_no_answer_in_time_is_reject():

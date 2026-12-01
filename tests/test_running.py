@@ -294,3 +294,82 @@ def test_bot_survives_a_telegram_timeout(cfg, monkeypatch, capsys):
                 plan_for=lambda t: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
     assert "timed out" in capsys.readouterr().err
     assert "Hester" in api.said[0] and api.said[-1].startswith("sent ")
+
+
+def test_a_crashed_run_leaves_its_error_in_the_log(cfg, capsys):
+    from agent.__main__ import main
+    from agent.log import format_entry, read
+
+    class Exploding(ManifestReader):
+        def extract(self, *a, **k):
+            raise ConnectionResetError("connection reset by peer")
+
+    plan = {"steps": [{"id": "mails", "fetch": {"sender": DANA}}, {"for_each": "mails", "as": "m", "do": [
+        {"id": "i", "extract": {"from": "m", "schema": "triage_v1"}}]}]}
+    with pytest.raises(ConnectionResetError):
+        run_once(cfg, "triage dana", plan, approver=ScriptedApprover(), reader=Exploding(), drafter=LeakyDrafter())
+    (err,) = [e for e in read(cfg["_base"] / "flows.jsonl") if e["type"] == "error"]
+    assert err["stage"] == "running" and err["request"] == "triage dana"
+    assert err["error"] == "ConnectionResetError: connection reset by peer"
+    assert "CRASHED while running: triage dana" in format_entry(err)
+
+
+def test_a_planner_crash_in_the_bot_is_logged(cfg):
+    from agent.log import read
+
+    api = ChatBot([message("do something")])
+
+    def bad_plan(text):
+        raise TimeoutError("planner timed out")
+
+    bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER), plan_for=bad_plan)
+    (err,) = [e for e in read(cfg["_base"] / "flows.jsonl") if e["type"] == "error"]
+    assert err["stage"] == "planning" and "planner timed out" in err["error"]
+
+
+# ------------------------------------------------------------ init (also what the Docker image uses)
+
+
+def test_init_makes_a_ready_folder_and_never_overwrites(tmp_path):
+    from agent.__main__ import main
+    from agent.rules_file import load_policy
+
+    folder = tmp_path / "dana"
+    assert main(["init", str(folder), "--email", "dana@gmail.com"]) == 0
+    assert {p.name for p in folder.iterdir()} == {"config.yaml", "rules", "categories.yaml", ".env"}
+    cfg = load_config(str(folder / "config.yaml"))
+    assert cfg["source"]["user"] == "dana@gmail.com" and cfg["outbox"]["type"] == "drafts"
+    assert cfg["approvals"]["chat_id"] == 0
+    assert "tidy-by-itself" in {r.id for r in load_policy(folder / "rules").rules}
+    env = (folder / ".env").read_text(encoding="utf-8")
+    assert "OPENROUTER_API_KEY=\n" in env and "AGENT_IMAP_PASSWORD=\n" in env  # empty: no secrets copied
+
+    (folder / ".env").write_text("OPENROUTER_API_KEY=mine\n", encoding="utf-8")
+    assert main(["init", str(folder), "--email", "dana@gmail.com"]) == 0
+    assert (folder / ".env").read_text(encoding="utf-8") == "OPENROUTER_API_KEY=mine\n"  # untouched
+    assert main(["init", str(tmp_path / "x"), "--email", "not an address"]) == 2
+
+
+def test_empty_chat_id_stops_with_a_clear_message(tmp_path, monkeypatch):
+    from agent.__main__ import main, make_approver
+
+    main(["init", str(tmp_path / "d"), "--email", "d@gmail.com"])
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test-only")
+    with pytest.raises(SystemExit, match="chat_id is missing"):
+        make_approver(load_config(str(tmp_path / "d" / "config.yaml")), interactive=False, reject_all=False)
+
+
+def test_telegram_setup_saves_the_only_chat_id(tmp_path, monkeypatch):
+    import agent.__main__ as m
+
+    m.main(["init", str(tmp_path / "d"), "--email", "d@gmail.com"])
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:test-only")
+
+    def fake_call(method, params):
+        if method == "getMe":
+            return {"username": "HesterTestBot"}
+        return [{"update_id": 1, "message": {"chat": {"id": 4242}, "from": {"id": 4242}, "text": "hi"}}]
+
+    monkeypatch.setattr(m, "http_call", lambda token: fake_call)
+    assert m.main(["telegram", "setup", "--config", str(tmp_path / "d" / "config.yaml")]) == 0
+    assert load_config(str(tmp_path / "d" / "config.yaml"))["approvals"]["chat_id"] == 4242

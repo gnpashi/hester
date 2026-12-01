@@ -1,0 +1,23 @@
+# Hester on a server: one container per person, each with its own /data folder
+# (config, rules, .env, memory, log). See docker-compose.yml and README.
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONIOENCODING=utf-8
+
+RUN pip install --no-cache-dir "pyyaml>=6,<7" \
+ && useradd --create-home --uid 10001 hester \
+ && mkdir /data && chown hester /data
+
+WORKDIR /app
+# The code and the default rules/categories `init` copies from. No secrets,
+# no personal config: those live only in each person's /data.
+COPY agent/ /app/agent/
+COPY rules/ /app/rules/
+COPY categories.yaml /app/categories.yaml
+
+USER hester
+VOLUME /data
+ENTRYPOINT ["python", "-m", "agent"]
+CMD ["bot", "--config", "/data/config.yaml"]

@@ -277,6 +277,10 @@ written {"lit": ...}, e.g. {"lit": "Re: your question"}. Names defined inside a
 Guidelines:
 - Reply to people with "to": "<email>.sender", never reply_to or cc, and
   "in_reply_to": "<email>".
+- A reply only reaches the owner's mailbox through send_email. When the owner
+  asks to reply, answer, or "draft a reply", write it with draft and then act
+  with send_email. The owner's settings decide whether it is sent or saved as
+  a draft for them to send; a draft that is only reported is lost.
 - Give a draft only the inputs it needs: the email itself and its extracted
   fields. Do not mix several emails into one draft unless the owner asked.
 - Prefer one email per for_each iteration.

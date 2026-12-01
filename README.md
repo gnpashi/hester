@@ -80,10 +80,22 @@ python -m agent bot --config config.imap.yaml       # send requests from Telegra
 - **The bot** answers only messages you type yourself: not other people, not
   forwarded messages. Approval questions come in the same chat.
 
+## Tidying the mailbox
+
+The agent can archive, mark as read, label and move to trash
+("archive the newsletters", "label receipts"). The rule that matters: an
+email may get **itself** tidied, but never another email. Deciding about one
+email from another email's content always asks first. Trash always asks,
+and bank and medical mail is never trashed (`rules/mailbox.yaml`). Nothing
+is deleted for good: trash moves the email to the trash folder.
+
+Without a `mailbox_actions` section in the config these actions are only
+listed in the summary; see `config.imap.example.yaml` to turn them on.
+
 ## Rules
 
 `rules/` is the routing map, split by topic (`general.yaml`, `finance.yaml`,
-`medical.yaml`, `people.yaml`). All files load together: a `deny` in any file
+`medical.yaml`, `people.yaml`, `mailbox.yaml`). All files load together: a `deny` in any file
 wins over an `allow` in any other, and `default` is set in one file only.
 Examples:
 

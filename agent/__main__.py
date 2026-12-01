@@ -40,11 +40,13 @@ from .categories import load_categories
 from .connectors.eml import load_folder
 from .connectors.imap import ImapConfig, fetch_items
 from .connectors.drafts import DraftsConfig, DraftsOutbox
+from .connectors.mailbox import ImapMailbox, MailboxConfig
 from .connectors.smtp import SmtpConfig, SmtpOutbox
-from .interpreter import ALWAYS, ONCE, REJECT, ApprovalRequest, Interpreter, RecordingOutbox, RejectAll, validate_plan
+from .interpreter import (ALWAYS, ONCE, REJECT, ApprovalRequest, Interpreter, RecordingMailbox, RecordingOutbox,
+                          RejectAll, validate_plan)
 from .models import Drafter, ModelConfig, OpenRouterClient, Planner, Reader
 from .labels import Label, Origin
-from .router import UNCATEGORIZED, RuleError, make_always_rule
+from .router import MAILBOX_ACTIONS, UNCATEGORIZED, RuleError, make_always_rule
 from .rules_file import append_rule, auto_file, load_policy, merge_rules, merge_suggestions, remove_rule
 from .upkeep import always_suggestions, stale_rules
 from .state import State
@@ -142,6 +144,17 @@ def build(cfg: dict, *, interactive: bool, seen_ids: set[str] | None = None):
     return policy, MemoryStore(items, read_ids=read, seen_ids=seen_ids or set()), outbox, model_cfg, now
 
 
+def make_mailbox(cfg: dict):
+    """Where archive / mark_read / label / trash happen. Without a
+    `mailbox_actions` section they are only recorded, never done."""
+    mb = cfg.get("mailbox_actions") or {"type": "record"}
+    if mb.get("type") == "imap":
+        return ImapMailbox(MailboxConfig(**{k: v for k, v in mb.items() if k != "type"}))
+    if mb.get("type") == "record":
+        return RecordingMailbox()
+    raise SystemExit("config: mailbox_actions.type must be 'record' or 'imap'")
+
+
 def open_state(cfg: dict) -> State:
     return State(cfg["_base"] / cfg.get("state", "state.sqlite"))
 
@@ -163,7 +176,7 @@ def run_once(cfg: dict, request: str, plan: dict, *, approver, reader=None, draf
             client = OpenRouterClient(model_cfg)
             reader, drafter = reader or Reader(client), drafter or Drafter(client)
         result = Interpreter(policy=policy, store=store, reader=reader, drafter=drafter, outbox=outbox,
-                             approver=approver, now=now, memory=state).run(plan)
+                             approver=approver, now=now, memory=state, mailbox=make_mailbox(cfg)).run(plan)
         if hasattr(approver, "finish"):
             approver.finish()
         state.finish_items(result.fetched, result.failed, now)
@@ -427,20 +440,25 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
     acts = result.acts()
     drafts = getattr(outbox, "kind", "") == "draft"
     sent_word = "drafted" if drafts else "sent"
-    sent = [e for e in acts if e.get("sent")]
+    sent = [e for e in acts if e.get("sent") and e["action"] not in MAILBOX_ACTIONS]
+    tidied = [e for e in acts if e.get("sent") and e["action"] in MAILBOX_ACTIONS]
     blocked = [e for e in acts if e["verdict"] == "deny"]
     waiting = [e for e in acts if e.get("approval") == REJECT]
     failed = [e for e in acts if e.get("sent") is False]
     repeats = [e for e in acts if e["verdict"] == "repeat"]
     skipped = [e for e in result.events if e["type"] == "model_error"]
     lines = [f"{sent_word} {len(sent)} · blocked {len(blocked)} · not approved {len(waiting)} · "
-             f"failed {len(failed)} · done before {len(repeats)} · skipped {len(skipped)}"]
+             f"failed {len(failed)} · done before {len(repeats)} · skipped {len(skipped)}"
+             + (f" · mailbox changes {len(tidied)}" if tidied else "")]
     if not full:
         return lines
     for title, group in ((sent_word, sent), ("blocked", blocked), ("not approved", waiting), ("failed", failed)):
         for e in group:
             extra = e.get("error") or e.get("reason") or ", ".join(e.get("rule_ids", []))
             lines.append(f"  {title:13} {e['action']} -> {', '.join(e['targets'])}   {extra}")
+    for e in tidied:
+        lines.append(f"  {_DONE_WORD[e['action']]:13} {', '.join(e['label'].get('senders', [])) or '-'}"
+                     f"   {', '.join(e['targets'])}")
     if drafts and sent:
         lines.append("  the drafts are in your mailbox: read them and press Send yourself")
     if skipped:
@@ -457,6 +475,9 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
         if m["action"] == "send_email":
             lines.append(f"\n=== {'draft ' if m.get('draft') else ''}to {', '.join(m['to'])} ===\n{m['body']}")
     return lines
+
+
+_DONE_WORD = {"archive": "archived", "mark_read": "marked read", "label": "labeled", "trash": "trashed"}
 
 
 def print_summary(result, outbox) -> None:

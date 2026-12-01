@@ -37,6 +37,19 @@ outbox:
 #   allow_only:                 # hard safety net: nothing is ever sent anywhere else
 #     - me@example.com
 
+# Archive / mark as read / label / trash. Without this section these are only
+# recorded in the summary, never done. Nothing is ever deleted for good:
+# trash moves the email to the trash folder.
+mailbox_actions:
+  type: imap
+  host: imap.gmail.com
+  user: my-agent-test@gmail.com
+  password_env: AGENT_IMAP_PASSWORD
+  mailbox: INBOX
+  archive_to: "[Gmail]/All Mail"
+  trash_to: "[Gmail]/Trash"
+  labels: gmail                 # other providers: keywords
+
 rules: rules
 state: state.sqlite             # what earlier runs saw, sent and had rejected (git-ignored)
 categories: categories.yaml     # add the domains/addresses you send test mail from

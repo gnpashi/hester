@@ -260,6 +260,11 @@ A plan is {"steps": [...]}. Step kinds:
       give in_reply_to (the email itself, e.g. "m") and leave out subject:
       the subject becomes "Re: <its subject>".
   {"act": {"write_app": {"app": {"lit": "<app name>"}, "data": "<value>"}}}
+  {"act": {"archive": {"email": "<email>"}}}
+  {"act": {"mark_read": {"email": "<email>"}}}
+  {"act": {"label": {"email": "<email>", "tag": {"lit": "<tag>"}}}}
+  {"act": {"trash": {"email": "<email>"}}}
+      Tidy the owner's mailbox: "<email>" is the email itself, e.g. "m".
   {"report": ["<value>", ...]}
       Shows something to the owner. Use it to tell the owner what happened.
 
@@ -275,6 +280,10 @@ Guidelines:
 - Give a draft only the inputs it needs: the email itself and its extracted
   fields. Do not mix several emails into one draft unless the owner asked.
 - Prefer one email per for_each iteration.
+- Decide what to do with an email (archive, label, ...) from that email's own
+  fields and extracted values only, not from other emails.
+- Use trash only when the owner explicitly asks to delete. To clean up,
+  prefer archive.
 - Filter by "category" only when the owner names that kind of mail. Categories
   come from the sender's address and many emails have none, so a category
   filter you guessed can silently miss the email the owner means.

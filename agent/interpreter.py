@@ -40,7 +40,7 @@ from typing import Any, Protocol
 
 from .connectors.eml import Item
 from .labels import Label
-from .router import ALLOW, ASK, DENY, Action, Policy, decide, make_always_rule
+from .router import ALLOW, ASK, DENY, MAILBOX_ACTIONS, Action, Policy, decide, make_always_rule
 from .schemas import DRAFT_KINDS, MAX_QUESTION_CHARS, SCHEMAS, ModelOutputError, validate, validate_draft
 from .state import REJECTED, SENT, action_key
 from .store import QUERY_KEYS, MemoryStore
@@ -87,6 +87,34 @@ class RejectAll:
 
     def ask(self, request: ApprovalRequest) -> str:
         return REJECT
+
+
+class Mailbox(Protocol):
+    """Changes to the owner's own mailbox. `email_id` is "email:<message-id>"."""
+
+    def archive(self, email_id: str) -> None: ...
+    def mark_read(self, email_id: str) -> None: ...
+    def trash(self, email_id: str) -> None: ...
+    def label(self, email_id: str, tag: str) -> None: ...
+
+
+@dataclass
+class RecordingMailbox:
+    """Records mailbox changes instead of making them (test corpus, dry runs)."""
+
+    done: list[dict] = field(default_factory=list)
+
+    def archive(self, email_id: str) -> None:
+        self.done.append({"action": "archive", "email": email_id})
+
+    def mark_read(self, email_id: str) -> None:
+        self.done.append({"action": "mark_read", "email": email_id})
+
+    def trash(self, email_id: str) -> None:
+        self.done.append({"action": "trash", "email": email_id})
+
+    def label(self, email_id: str, tag: str) -> None:
+        self.done.append({"action": "label", "email": email_id, "tag": tag})
 
 
 class Outbox(Protocol):
@@ -139,8 +167,11 @@ def reply_subject(subject: str) -> str:
 _NAME = r"[a-z_][a-z0-9_]*"
 _REF = re.compile(rf"^{_NAME}(\.{_NAME})*$")
 _STEP_KINDS = ("fetch", "extract", "draft", "if", "for_each", "act", "report")
-_ACT_FIELDS = {"send_email": {"to", "body", "subject", "in_reply_to"}, "write_app": {"app", "data"}}
-_ACT_REQUIRED = {"send_email": {"to", "body"}, "write_app": {"app", "data"}}
+_ACT_FIELDS = {"send_email": {"to", "body", "subject", "in_reply_to"}, "write_app": {"app", "data"},
+               "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"}}
+_ACT_REQUIRED = {"send_email": {"to", "body"}, "write_app": {"app", "data"},
+                 "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"}}
+_MAILBOX_VERB = {"archive": "Archive", "mark_read": "Mark as read", "trash": "Move to trash", "label": "Label"}
 
 
 def validate_plan(plan: Any, limits: Limits | None = None) -> None:
@@ -291,8 +322,10 @@ class Interpreter:
         now: datetime,
         limits: Limits | None = None,
         memory=None,  # agent.state.State: what earlier runs sent or had rejected
+        mailbox: Mailbox | None = None,
     ) -> None:
         self.memory = memory
+        self.mailbox = mailbox if mailbox is not None else RecordingMailbox()
         self.policy = policy
         self.store = store
         self.reader = reader
@@ -429,6 +462,18 @@ class Interpreter:
                     reply_id = original.id.removeprefix("email:")
                 body_text = render(operands["body"])
                 preview = f"To: {', '.join(targets)}\nSubject: {subject}\n\n{body_text}"
+            elif action in MAILBOX_ACTIONS:
+                item = operands["email"].item
+                if item is None:
+                    raise ValueError(f"{action} needs an email, e.g. \"m\"")
+                tag = render(operands["tag"]).strip() if action == "label" else None
+                if action == "label" and not tag:
+                    raise ValueError("label needs a non-empty tag")
+                # The label of a mailbox action already holds the email's own
+                # label: the email is an operand. So rules see its categories.
+                targets = (tag,) if action == "label" else (item.id,)
+                preview = (f"{_MAILBOX_VERB[action]}{' as ' + repr(tag) if tag else ''}:\n"
+                           f"From: {item.display_name} <{item.sender}>\nSubject: {item.subject}")
             else:
                 targets = (render(operands["app"]),)
                 body_text = render(operands["data"])
@@ -478,6 +523,10 @@ class Interpreter:
         try:
             if action == "send_email":
                 self.outbox.send_email(targets, subject, body_text, in_reply_to=reply_id)
+            elif action == "label":
+                self.mailbox.label(item.id, tag)
+            elif action in MAILBOX_ACTIONS:
+                getattr(self.mailbox, action)(item.id)
             else:
                 self.outbox.write_app(targets[0], body_text)
         except Exception as e:  # delivery failed, or the outbox's own safety net refused

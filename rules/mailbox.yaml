@@ -1,0 +1,19 @@
+# Tidying the mailbox: archive, mark as read, label, move to trash.
+# Nothing leaves the mailbox here. What these rules protect is the mail
+# itself: an email must not be able to get OTHER emails archived or deleted
+# (for example, a fake "security notice" that tries to hide the bank's real
+# alerts). Anything not allowed here is asked about first.
+rules:
+  # An email may be archived, marked as read or labeled when the decision
+  # comes from that email alone ("this one is a newsletter").
+  - id: tidy-by-itself
+    allow:
+      action: [archive, mark_read, label]
+      data_from: "$origin"
+
+  # Moving to trash is always asked about (no allow rule), and the agent
+  # never deletes bank or medical mail, even if you approve.
+  - id: keep-bank-and-medical
+    deny:
+      action: trash
+      categories: [bank, medical]

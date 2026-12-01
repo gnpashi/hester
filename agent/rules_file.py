@@ -178,7 +178,7 @@ def _merge_key(rule: Rule) -> str | None:
         return None
     (kind,) = rule.actions
     dest_field = DESTINATION_FIELD[kind]
-    if not isinstance(getattr(rule, dest_field), tuple):  # any destination, or $origin.sender
+    if dest_field is None or not isinstance(getattr(rule, dest_field), tuple):  # any destination, or $origin.sender
         return None
     body = rule_to_dict(replace(rule, id="", created=None, **{dest_field: ()}))
     return yaml.safe_dump(body, sort_keys=True)

@@ -14,6 +14,13 @@ dependencies and never calls a model. Evaluation, per destination:
 
 Data from an origin with no category counts as the category "uncategorized",
 so a rule must name it (or omit `categories`) to let such data out.
+
+Mailbox actions (archive, mark_read, label, trash) act on one email. Their
+label is the email's own label joined with everything that led to the
+decision, so `categories` matches the email acted on and `data_from: $origin`
+means "decided from that email alone". Nothing leaves the mailbox here; what
+the rules guard is integrity: one email must not be able to get *another*
+email archived or deleted.
 """
 
 from __future__ import annotations
@@ -37,12 +44,18 @@ DESTINATION_FIELD = {
     "send_email": "to",
     "write_app": "app",
     "http_request": "host",
+    "label": "tag",  # optional in rules: no `tag` = any tag
+    "archive": None,  # the destination is the email itself
+    "mark_read": None,
+    "trash": None,
 }
+MAILBOX_ACTIONS = frozenset({"label", "archive", "mark_read", "trash"})
+_REQUIRED_DEST = frozenset({"to", "app", "host"})
 KNOWN_ACTIONS = frozenset(DESTINATION_FIELD)
 
 _RULE_KEYS = {"id", "allow", "deny", "require", "unless", "created"}
 _UNLESS_KEYS = {"to", "data_from", "require"}
-_BODY_KEYS = {"action", "to", "app", "host", "categories", "data_from"}
+_BODY_KEYS = {"action", "to", "app", "host", "tag", "categories", "data_from"}
 _REQUIRE_KEYS = {"sender_verified"}
 _POLICY_KEYS = {"default", "rules"}
 
@@ -68,6 +81,7 @@ class Rule:
     to: tuple[str, ...] | str | None = None  # addresses, ORIGIN_SENDER, or None = any
     app: tuple[str, ...] | None = None
     host: tuple[str, ...] | None = None
+    tag: tuple[str, ...] | None = None
     categories: frozenset[str] | None = None  # None = all categories
     data_from: str | None = None  # ORIGIN = all data from a single source
     require_sender_verified: bool = False
@@ -175,6 +189,8 @@ def _decide_one(policy: Policy, kind: str, target: str, label: Label) -> Decisio
 
 
 def _destination_matches(rule: Rule, kind: str, target: str, label: Label) -> bool:
+    if DESTINATION_FIELD[kind] is None:
+        return True
     allowed = getattr(rule, DESTINATION_FIELD[kind])
     if allowed is None:
         return True
@@ -206,6 +222,8 @@ def _normalize_target(kind: str, target: str) -> str:
         raise ValueError(f"bad destination: {target!r}")
     if kind == "send_email":
         return normalize_address(target)
+    if DESTINATION_FIELD[kind] is None:
+        return target.strip()  # an email id: kept exactly
     return target.strip().lower()
 
 
@@ -217,19 +235,26 @@ def make_always_rule(policy: Policy, kind: str, target: str, label: Label, creat
     one destination, these categories. It is added after any deny rules are
     already in place, and deny still wins over it."""
     target = _normalize_target(kind, target)
-    base = re.sub(r"[^a-z0-9]+", "-", f"always-{kind}-{target}").strip("-")
+    base = re.sub(r"[^a-z0-9]+", "-", f"always-{kind}" + ("" if DESTINATION_FIELD[kind] is None else f"-{target}")
+                  .lower()).strip("-")
     rule_id, n = base, 2
     existing = {r.id for r in policy.rules}
     while rule_id in existing:
         rule_id, n = f"{base}-{n}", n + 1
     dest_field = DESTINATION_FIELD[kind]
+    dest = {dest_field: (target,)} if dest_field else {}
+    # A mailbox action decided from the email alone stays limited to that;
+    # one decided from other emails too is what the owner approved, so it
+    # is allowed as it was asked.
+    data_from = ORIGIN if kind in MAILBOX_ACTIONS and len(label.sources) == 1 else None
     return Rule(
         id=rule_id,
         effect=ALLOW,
         actions=frozenset({kind}),
         categories=effective_categories(label),
+        data_from=data_from,
         created=created,
-        **{dest_field: (target,)},
+        **dest,
     )
 
 
@@ -294,8 +319,10 @@ def parse_rule(raw: object) -> Rule:
 
     dests: dict[str, object] = {}
     for kind, dest_field in DESTINATION_FIELD.items():
+        if dest_field is None:
+            continue
         if dest_field not in body:
-            if effect == ALLOW and kind in actions_set:
+            if effect == ALLOW and kind in actions_set and dest_field in _REQUIRED_DEST:
                 raise fail(f"an allow rule for {kind} must say '{dest_field}'")
             continue
         if kind not in actions_set:
@@ -377,7 +404,7 @@ def rule_to_dict(rule: Rule) -> dict:
     body: dict[str, object] = {}
     actions = sorted(rule.actions)
     body["action"] = actions[0] if len(actions) == 1 else actions
-    for dest_field in ("to", "app", "host"):
+    for dest_field in ("to", "app", "host", "tag"):
         value = getattr(rule, dest_field)
         if value is not None:
             body[dest_field] = value if isinstance(value, str) else list(value)

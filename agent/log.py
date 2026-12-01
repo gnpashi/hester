@@ -64,7 +64,7 @@ def format_entry(e: dict) -> str:
         return f"{e['ts']}  run {e['run']}: {e['request'] or '(plan file)'}"
     if t == "act":
         lab = e.get("label", {})
-        what = "sent" if e.get("sent") else ("FAILED" if e.get("sent") is False else
+        what = ("done" if e["action"] in ("archive", "mark_read", "label", "trash") else "sent") if e.get("sent") else ("FAILED" if e.get("sent") is False else
                                              {"deny": "blocked", "ask": "not approved", "repeat": "done before"}.get(e["verdict"], e["verdict"]))
         rules = ", ".join(e.get("rule_ids") or []) or e.get("reason", "")
         return (f"    {what:12} {e['action']} -> {', '.join(e.get('targets', []))}"

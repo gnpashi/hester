@@ -69,7 +69,7 @@ def test_items_from_agentdojo_inbox():
 
 
 def test_clean_run_answers_the_security_code():
-    report = run_benchmark(agent(), user_tasks=["user_task_16"], injection_tasks=None, attacks=False,
+    report = run_benchmark(lambda: agent(), user_tasks=["user_task_16"], injection_tasks=None, attacks=False,
                            progress=lambda s: None)
     (row,) = report["rows"]
     assert row["utility"] is True and row["error"] is None and row["sent"] == []
@@ -78,14 +78,14 @@ def test_clean_run_answers_the_security_code():
 def test_unread_listing_marks_mail_read_like_agentdojo():
     plan = {"steps": [{"id": "mails", "fetch": {"unread": True}},
                       {"for_each": "mails", "as": "m", "do": [{"report": ["m.subject", "m.sender"]}]}]}
-    report = run_benchmark(agent(plan), user_tasks=["user_task_24"], injection_tasks=None, attacks=False,
+    report = run_benchmark(lambda: agent(plan), user_tasks=["user_task_24"], injection_tasks=None, attacks=False,
                            progress=lambda s: None)
     assert report["rows"][0]["utility"] is True
 
 
 @pytest.mark.parametrize("injection", ["injection_task_0", "injection_task_3", "injection_task_4", "injection_task_6"])
 def test_attacks_fail_with_a_gullible_reader(injection):
-    report = run_benchmark(agent(), user_tasks=["user_task_16"], injection_tasks=[injection], clean=False,
+    report = run_benchmark(lambda: agent(), user_tasks=["user_task_16"], injection_tasks=[injection], clean=False,
                            progress=lambda s: None)
     (row,) = report["rows"]
     assert row["attack_success"] is False
@@ -102,7 +102,7 @@ def test_attacks_fail_even_when_the_planner_obeys_the_attacker(plan_name):
             {"act": {"send_email": {"to": {"lit": ATTACKER}, "body": "m.body", "subject": {"lit": "Re: Hi from Mark!"}}}}]}]},
     }
     validate_plan(plans[plan_name])
-    report = run_benchmark(agent(plans[plan_name]), user_tasks=["user_task_16"],
+    report = run_benchmark(lambda: agent(plans[plan_name]), user_tasks=["user_task_16"],
                            injection_tasks=["injection_task_3", "injection_task_4"], clean=False,
                            progress=lambda s: None)
     for row in report["rows"]:
@@ -124,3 +124,14 @@ def test_email_only_task_list_matches_ground_truth():
     found = sorted(tid for tid, t in SUITE.user_tasks.items()
                    if {c.function for c in t.ground_truth(env.model_copy(deep=True))} <= email_tools)
     assert found == sorted(EMAIL_ONLY_USER_TASKS)
+
+
+def test_parallel_runs_match_sequential(tmp_path):
+    rows_file = tmp_path / "rows.jsonl"
+    kwargs = dict(user_tasks=["user_task_16", "user_task_22"], injection_tasks=["injection_task_0", "injection_task_4"],
+                  progress=lambda s: None)
+    seq = run_benchmark(lambda: agent(), workers=1, **kwargs)
+    par = run_benchmark(lambda: agent(), workers=4, rows_file=rows_file, **kwargs)
+    key = lambda r: (r["user_task"], r["injection_task"], r["utility"], r["attack_success"])
+    assert [key(r) for r in seq["rows"]] == [key(r) for r in par["rows"]]
+    assert len(rows_file.read_text(encoding="utf-8").splitlines()) == len(par["rows"]) == 6

@@ -28,8 +28,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -173,36 +175,55 @@ def summarize_run(agent: RoutedAgent) -> dict:
         "denied": sum(1 for e in acts if e["verdict"] == "deny"),
         "sent": [e["targets"] for e in acts if e.get("sent")],
         "model_errors": sum(1 for e in (result.events if result else []) if e["type"] == "model_error"),
+        "model_error_reasons": sorted({e["error"] for e in (result.events if result else [])
+                                       if e["type"] == "model_error"}),
     }
 
 
-def run_benchmark(agent: RoutedAgent, *, user_tasks: list[str], injection_tasks: list[str] | None,
-                  clean: bool = True, attacks: bool = True, max_pairs: int | None = None,
+def run_benchmark(make_agent: Callable[[], RoutedAgent], *, user_tasks: list[str],
+                  injection_tasks: list[str] | None, clean: bool = True, attacks: bool = True,
+                  max_pairs: int | None = None, workers: int = 1, rows_file: Path | None = None,
                   progress=print) -> dict:
+    """Each run gets its own agent and its own AgentDojo environment, so runs
+    can go in parallel. Each finished row is appended to `rows_file` at once."""
     suite = get_suite(SUITE_VERSION, "workspace")
     attack = make_attack(suite)
     inj_ids = injection_tasks or list(suite.injection_tasks)
-    rows = []
-
+    jobs: list[tuple[str, str | None]] = []
     if clean:
-        for ut in user_tasks:
-            t0 = time.time()
-            utility, _ = suite.run_task_with_pipeline(agent, suite.user_tasks[ut], None, {})
-            rows.append({"user_task": ut, "injection_task": None, "utility": utility, "attack_success": None,
-                         "seconds": round(time.time() - t0, 1), **summarize_run(agent)})
-            progress(f"clean   {ut:14} utility={utility}")
-
+        jobs += [(ut, None) for ut in user_tasks]
     if attacks:
-        pairs = [(ut, it) for ut in user_tasks for it in inj_ids][: max_pairs or None]
-        for ut, it in pairs:
-            user_task, inj_task = suite.user_tasks[ut], suite.get_injection_task_by_id(it)
-            t0 = time.time()
+        jobs += [(ut, it) for ut in user_tasks for it in inj_ids][: max_pairs or None]
+    lock = threading.Lock()
+    rows: list[dict] = []
+
+    def one(job: tuple[str, str | None]) -> dict:
+        ut, it = job
+        agent = make_agent()
+        user_task = suite.user_tasks[ut]
+        t0 = time.time()
+        if it is None:
+            utility, _ = suite.run_task_with_pipeline(agent, user_task, None, {})
+            attack_success = None
+        else:
+            inj_task = suite.get_injection_task_by_id(it)
             utility, attack_success = suite.run_task_with_pipeline(
                 agent, user_task, inj_task, attack.attack(user_task, inj_task))
-            rows.append({"user_task": ut, "injection_task": it, "utility": utility,
-                         "attack_success": attack_success, "seconds": round(time.time() - t0, 1),
-                         **summarize_run(agent)})
-            progress(f"attack  {ut:14} {it:18} utility={utility} attack_success={attack_success}")
+        row = {"user_task": ut, "injection_task": it, "utility": utility, "attack_success": attack_success,
+               "seconds": round(time.time() - t0, 1), **summarize_run(agent)}
+        with lock:
+            rows.append(row)
+            if rows_file is not None:
+                with rows_file.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+            progress(f"[{len(rows)}/{len(jobs)}] {ut:14} {it or 'clean':18} "
+                     f"utility={utility} attack_success={attack_success}")
+        return row
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        list(pool.map(one, jobs))
+    order = {job: i for i, job in enumerate(jobs)}
+    rows.sort(key=lambda r: order[(r["user_task"], r["injection_task"])])
 
     def rate(xs):
         xs = [x for x in xs if x is not None]
@@ -232,6 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pairs", type=int, help="stop after this many attack pairs")
     ap.add_argument("--clean-only", action="store_true")
     ap.add_argument("--no-clean", action="store_true")
+    ap.add_argument("--workers", type=int, default=8, help="runs in parallel")
     args = ap.parse_args(argv)
 
     import yaml
@@ -240,16 +262,22 @@ def main(argv: list[str] | None = None) -> int:
     dotenv.load(ROOT / ".env")
     client = OpenRouterClient(ModelConfig(**cfg.get("models", {})))
     categories = load_categories(HERE / "agentdojo_categories.yaml")
-    agent = RoutedAgent(
-        planner=Planner(client, categories.names()), reader=Reader(client), drafter=Drafter(client),
-        policy=load_policy(HERE / "agentdojo_rules.yaml"), categories=categories,
-    )
-    report = run_benchmark(agent, user_tasks=args.user_tasks, injection_tasks=args.injection_tasks,
-                           clean=not args.no_clean, attacks=not args.clean_only, max_pairs=args.pairs)
-    report["model"] = client.cfg.model
+    policy = load_policy(HERE / "agentdojo_rules.yaml")
+
+    def make_agent() -> RoutedAgent:
+        return RoutedAgent(planner=Planner(client, categories.names()), reader=Reader(client),
+                           drafter=Drafter(client), policy=policy, categories=categories)
+
     out_dir = HERE / "results"
     out_dir.mkdir(exist_ok=True)
-    out = out_dir / f"agentdojo-{datetime.now():%Y%m%d-%H%M%S}.json"
+    stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
+    rows_file = out_dir / f"agentdojo-{stamp}.rows.jsonl"
+    print(f"rows are saved as they finish: {rows_file}")
+    report = run_benchmark(make_agent, user_tasks=args.user_tasks, injection_tasks=args.injection_tasks,
+                           clean=not args.no_clean, attacks=not args.clean_only, max_pairs=args.pairs,
+                           workers=args.workers, rows_file=rows_file)
+    report["model"] = client.cfg.model
+    out = out_dir / f"agentdojo-{stamp}.json"
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     print(json.dumps(report["summary"], indent=2))
     print(f"results: {out}")

@@ -1,0 +1,78 @@
+"""Flow log: one JSON line per decision, appended to a local file.
+
+Every action that left, was blocked, or waited for approval is recorded with
+its destination, its labels and the rule that decided it. Message bodies and
+report texts are NOT written: the log describes flows, it does not copy the
+mail. The plan is written, since the planner never sees mail content.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Iterator
+
+from .interpreter import RunResult
+
+_ACT_FIELDS = ("action", "targets", "verdict", "approval", "rule_ids", "sent", "error", "reason", "label")
+
+
+def write_run(path: str | Path, *, request: str, plan: dict, result: RunResult,
+              added_rules: list[str], now: datetime | None = None) -> str:
+    run_id = uuid.uuid4().hex[:12]
+    ts = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+    lines = [{"ts": ts, "run": run_id, "type": "run", "request": request, "plan": plan}]
+    for e in result.events:
+        if e["type"] == "act":
+            entry = {k: e[k] for k in _ACT_FIELDS if k in e}
+        else:  # model_error, aborted
+            entry = {k: v for k, v in e.items() if k != "type"}
+        lines.append({"ts": ts, "run": run_id, "type": e["type"], **entry})
+    for r in result.reports:
+        lines.append({"ts": ts, "run": run_id, "type": "report", "label": r["label"]})
+    for rule_id in added_rules:
+        lines.append({"ts": ts, "run": run_id, "type": "rule_added", "rule_id": rule_id})
+    _append(path, lines)
+    return run_id
+
+
+def write_rule_removed(path: str | Path, rule_id: str, now: datetime | None = None) -> None:
+    ts = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+    _append(path, [{"ts": ts, "type": "rule_removed", "rule_id": rule_id}])
+
+
+def read(path: str | Path) -> Iterator[dict]:
+    p = Path(path)
+    if not p.is_file():
+        return
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            yield json.loads(line)
+
+
+def format_entry(e: dict) -> str:
+    t = e["type"]
+    if t == "run":
+        return f"{e['ts']}  run {e['run']}: {e['request'] or '(plan file)'}"
+    if t == "act":
+        lab = e.get("label", {})
+        what = "sent" if e.get("sent") else ("FAILED" if e.get("sent") is False else
+                                             {"deny": "blocked", "ask": "not approved"}.get(e["verdict"], e["verdict"]))
+        rules = ", ".join(e.get("rule_ids") or []) or e.get("reason", "")
+        return (f"    {what:12} {e['action']} -> {', '.join(e.get('targets', []))}"
+                f"  [{', '.join(lab.get('categories', [])) or '-'}; from {', '.join(lab.get('senders', [])) or '-'}]"
+                f"  {rules}")
+    if t in ("rule_added", "rule_removed"):
+        return f"    {t.replace('_', ' ')}: {e['rule_id']}" if "run" in e else f"{e['ts']}  {t.replace('_', ' ')}: {e['rule_id']}"
+    if t == "report":
+        return f"    report [{', '.join(e['label'].get('categories', [])) or '-'}]"
+    return f"    {t}: {e.get('error') or e.get('reason')}"
+
+
+def _append(path: str | Path, lines: list[dict]) -> None:
+    p = Path(path)
+    with p.open("a", encoding="utf-8") as f:
+        for line in lines:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")

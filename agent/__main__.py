@@ -4,6 +4,8 @@
     python -m agent run "..." --config config.imap.yaml
     python -m agent run --plan-file plan.json        # skip the planner
     python -m agent plan "..."                        # only show the plan
+    python -m agent rules list | rules rm <id>        # see or remove rules
+    python -m agent log --last 20                     # what left, what was blocked
 
 The config says where mail comes from (the test corpus or an IMAP mailbox)
 and where it goes (recorded only, or SMTP behind an allowlist). Models are
@@ -22,13 +24,15 @@ from pathlib import Path
 import yaml
 
 from . import dotenv
+from . import log as flowlog
 from .categories import load_categories
 from .connectors.eml import load_folder
 from .connectors.imap import ImapConfig, fetch_items
 from .connectors.smtp import SmtpConfig, SmtpOutbox
 from .interpreter import ALWAYS, ONCE, REJECT, ApprovalRequest, Interpreter, RecordingOutbox, RejectAll, validate_plan
 from .models import Drafter, ModelConfig, OpenRouterClient, Planner, Reader
-from .rules_file import load_policy
+from .router import RuleError
+from .rules_file import append_rule, load_policy, remove_rule
 from .store import MemoryStore
 
 
@@ -52,9 +56,28 @@ def load_config(path: str) -> dict:
     return cfg
 
 
+def rules_path(cfg: dict) -> Path:
+    return cfg["_base"] / cfg.get("rules", "rules.yaml")
+
+
+def log_path(cfg: dict) -> Path:
+    return cfg["_base"] / cfg.get("log", "flows.jsonl")
+
+
+def finish_run(cfg: dict, *, policy_before, result, request: str, plan: dict, now=None) -> list[str]:
+    """After a run: write "approve always" rules into the rules file and log the run.
+    Returns the ids of the rules that were added."""
+    added = [r for r in result.policy.rules if r not in policy_before.rules]
+    for rule in added:
+        append_rule(rules_path(cfg), rule, note=f'added by "approve always" on {rule.created}')
+    flowlog.write_run(log_path(cfg), request=request, plan=plan, result=result,
+                      added_rules=[r.id for r in added], now=now)
+    return [r.id for r in added]
+
+
 def build(cfg: dict, *, interactive: bool):
     base: Path = cfg["_base"]
-    policy = load_policy(base / cfg.get("rules", "rules.yaml"))
+    policy = load_policy(rules_path(cfg))
     categories = load_categories(base / cfg.get("categories", "categories.yaml"))
     now = datetime.fromisoformat(cfg["now"]) if cfg.get("now") else datetime.now().astimezone()
 
@@ -88,9 +111,26 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--config", default="config.yaml")
         p.add_argument("--plan-file")
         p.add_argument("--reject-asks", action="store_true", help="answer every approval with reject")
+    rules = sub.add_parser("rules", help="list or remove rules")
+    rules.add_argument("action", choices=["list", "rm"])
+    rules.add_argument("rule_id", nargs="?")
+    rules.add_argument("--config", default="config.yaml")
+    logp = sub.add_parser("log", help="show the flow log")
+    logp.add_argument("--last", type=int, default=50, help="how many entries to show")
+    logp.add_argument("--config", default="config.yaml")
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
+    if args.cmd == "rules":
+        return rules_command(cfg, args.action, args.rule_id)
+    if args.cmd == "log":
+        entries = list(flowlog.read(log_path(cfg)))[-args.last:]
+        for e in entries:
+            print(flowlog.format_entry(e))
+        if not entries:
+            print("the flow log is empty")
+        return 0
+
     dotenv.load(cfg["_base"] / ".env")  # keys stay out of the config and out of git
     interactive = sys.stdin.isatty() and not args.reject_asks
     policy, store, outbox, model_cfg, now = build(cfg, interactive=interactive)
@@ -117,7 +157,31 @@ def main(argv: list[str] | None = None) -> int:
         approver=ConsoleApprover() if interactive else RejectAll(), now=now,
     ).run(plan)
 
+    added = finish_run(cfg, policy_before=policy, result=result, request=args.request, plan=plan)
     print_summary(result, outbox)
+    for rule_id in added:
+        print(f"\nrule saved to {rules_path(cfg).name}: {rule_id}  (remove with: python -m agent rules rm {rule_id})")
+    return 0
+
+
+def rules_command(cfg: dict, action: str, rule_id: str | None) -> int:
+    path = rules_path(cfg)
+    if action == "list":
+        policy = load_policy(path)
+        print(f"default: {policy.default}")
+        for r in policy.rules:
+            created = f"  (added {r.created})" if r.created else ""
+            print(f"  {r.effect:5} {r.id}{created}")
+        return 0
+    if not rule_id:
+        raise SystemExit("rules rm needs a rule id")
+    try:
+        removed = remove_rule(path, rule_id)
+    except RuleError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    flowlog.write_rule_removed(log_path(cfg), removed.id)
+    print(f"removed {removed.effect} rule {removed.id} from {path.name}")
     return 0
 
 
@@ -140,8 +204,6 @@ def print_summary(result, outbox) -> None:
     for m in getattr(outbox, "sent", []):
         if m["action"] == "send_email":
             print(f"\n=== to {', '.join(m['to'])} ===\n{m['body']}")
-    if any(e.get("approval") == ALWAYS for e in acts):
-        print("\nnote: 'always' rules apply to this run only; saving them to rules.yaml comes in stage 5.")
 
 
 if __name__ == "__main__":

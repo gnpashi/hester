@@ -4,3 +4,4 @@ __pycache__/
 config.imap.yaml
 *.local.yaml
 .env
+flows.jsonl

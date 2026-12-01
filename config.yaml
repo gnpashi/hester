@@ -1,0 +1,22 @@
+# Default config: the synthetic test inbox, nothing really sent.
+# Needs Claude API credentials (ANTHROPIC_API_KEY) for the reader, drafter and planner.
+
+source:
+  type: eml
+  path: tests/corpus/emails
+  authserv_id: mx.inbox.example
+
+outbox:
+  type: record          # print what would be sent; nothing leaves
+
+rules: rules.yaml
+categories: categories.yaml
+
+# The corpus is dated 2026-12-01; pin "now" so "this morning" means that morning.
+now: "2026-12-01T09:00:00+02:00"
+
+models:
+  model: claude-opus-5-5
+  reader_effort: low
+  drafter_effort: low
+  planner_effort: medium

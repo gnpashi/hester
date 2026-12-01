@@ -432,12 +432,18 @@ class Interpreter:
                                      "reason": request.reason})
                 return
 
-        if action == "send_email":
-            self.outbox.send_email(targets, subject, body_text)
-        else:
-            self.outbox.write_app(targets[0], body_text)
-        self._events.append({**event, "verdict": ALLOW if approval is None else ASK,
-                             "approval": approval, "rule_ids": rule_ids, "sent": True})
+        verdict = ALLOW if approval is None else ASK
+        try:
+            if action == "send_email":
+                self.outbox.send_email(targets, subject, body_text)
+            else:
+                self.outbox.write_app(targets[0], body_text)
+        except Exception as e:  # delivery failed, or the outbox's own safety net refused
+            self._events.append({**event, "verdict": verdict, "approval": approval, "rule_ids": rule_ids,
+                                 "sent": False, "error": f"{type(e).__name__}: {e}"})
+            return
+        self._events.append({**event, "verdict": verdict, "approval": approval,
+                             "rule_ids": rule_ids, "sent": True})
 
     # -------------------------------------------------------------- values
 

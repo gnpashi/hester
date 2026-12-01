@@ -8,6 +8,8 @@ from email import policy
 import pytest
 
 import agent.__main__ as cli
+import agent.app as app
+import agent.bot as bot
 from agent.__main__ import bot_command, load_config, run_once, summary_lines, watch_command
 from agent.approvals.telegram import TelegramApprover
 from agent.connectors.drafts import DraftsConfig, DraftsOutbox
@@ -144,7 +146,7 @@ def test_run_with_drafts_outbox_says_drafted(cfg, monkeypatch):
     monkeypatch.setenv("AGENT_IMAP_PASSWORD", "test-only")
     cfg["outbox"] = {"type": "drafts", "host": "imap.example", "user": "me@example.com",
                      "password_env": "AGENT_IMAP_PASSWORD", "sender": "me@example.com"}
-    monkeypatch.setattr(cli, "DraftsOutbox", lambda c: DraftsOutbox(c, connect=FakeImap))
+    monkeypatch.setattr(app, "DraftsOutbox", lambda c: DraftsOutbox(c, connect=FakeImap))
     FakeImap.instances = []
     result, outbox, _ = once(cfg, reply_plan(DANA))
     lines = summary_lines(result, outbox, full=True)
@@ -159,7 +161,7 @@ def test_routing_still_applies_to_drafts(cfg, monkeypatch):
     monkeypatch.setenv("AGENT_IMAP_PASSWORD", "test-only")
     cfg["outbox"] = {"type": "drafts", "host": "imap.example", "user": "me@example.com",
                      "password_env": "AGENT_IMAP_PASSWORD", "sender": "me@example.com"}
-    monkeypatch.setattr(cli, "DraftsOutbox", lambda c: DraftsOutbox(c, connect=FakeImap))
+    monkeypatch.setattr(app, "DraftsOutbox", lambda c: DraftsOutbox(c, connect=FakeImap))
     FakeImap.instances = []
     plan = {"steps": [{"id": "mails", "fetch": {"category": "bank"}}, {"for_each": "mails", "as": "m", "do": [
         {"act": {"send_email": {"to": {"lit": "partner@example.com"}, "body": "m.body"}}}]}]}
@@ -280,7 +282,7 @@ def test_messages_during_an_approval_are_kept_for_the_bot():
 
 
 def test_bot_survives_a_telegram_timeout(cfg, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "sleep", lambda s: None)
+    monkeypatch.setattr(bot, "sleep", lambda s: None)
 
     class Flaky(ChatBot):
         def __call__(self, method, params):

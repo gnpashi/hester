@@ -142,3 +142,30 @@ def test_the_bot_runs_a_due_task(cfg):  # noqa: F811
                 plan_for=plan_for, reader=ManifestReader(), drafter=LeakyDrafter())
     assert asked.count("answer dana") == 2 and state.reminders() == []
     assert any(s.startswith("🗓 משימה מתוזמנת: answer dana") for s in api.said)
+
+
+# ------------------------------------------------------------ fixes found in review
+
+
+def test_only_plans_that_fetch_open_the_mailbox():
+    from agent.app import reads_mail
+    assert not reads_mail({"steps": [remember({"lit": "x"})]})
+    assert reads_mail({"steps": [{"if": "x", "then": [{"for_each": "y", "as": "z", "do": [
+        {"id": "m", "fetch": {}}]}]}]})
+
+
+def test_a_reminder_for_a_deleted_topic_goes_to_the_main_chat(cfg):  # noqa: F811
+    state = State(cfg["_base"] / "state.sqlite")
+    state.add_reminder(NOW, "first", {}, thread=7)
+    state.add_reminder(NOW, "second", {})
+
+    class NoTopic:
+        said = []
+
+        def say(self, text, thread=None):
+            if thread:
+                raise RuntimeError("message thread not found")
+            self.said.append(text)
+
+    assert deliver_reminders(cfg, NoTopic(), now=NOW + timedelta(minutes=1)) == 2
+    assert [s.split(": ")[1] for s in NoTopic.said] == ["first", "second"] and state.reminders() == []

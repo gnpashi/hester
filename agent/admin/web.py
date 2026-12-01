@@ -17,14 +17,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import html
 import json
-import re
 import secrets
 import shutil
 import tempfile
 import threading
-import time
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -33,11 +30,10 @@ from urllib.parse import parse_qs, urlsplit
 from .. import log as flowlog
 from ..approvals.telegram import find_chat_ids, http_call
 from ..rules_file import load_policy, rule_files
-from .manager import MODELS, NAME, AgentError, AgentManager, Settings, check_gmail, find_start_chat
+from .common import LOCK_MINUTES, MAX_FAILS, SESSION_HOURS, Sessions, e, page  # noqa: F401  (MAX_FAILS: re-exported)
+from .join import JoinApp
+from .manager import MODELS, NAME, AgentError, AgentManager, Settings
 
-SESSION_HOURS = 12
-MAX_FAILS = 5
-LOCK_MINUTES = 15
 MAX_BODY = 200_000
 
 # ------------------------------------------------------------ password
@@ -69,72 +65,8 @@ def check_password(home: Path, password: str) -> bool:
 # ------------------------------------------------------------ sessions
 
 
-class Sessions:
-    def __init__(self, clock=time.time):
-        self.clock = clock
-        self._s: dict[str, tuple[float, str]] = {}
-        self._fails: dict[str, list[float]] = {}
-        self._lock = threading.Lock()
-
-    def new(self) -> str:
-        token = secrets.token_urlsafe(32)
-        with self._lock:
-            self._s[token] = (self.clock() + SESSION_HOURS * 3600, secrets.token_urlsafe(24))
-        return token
-
-    def csrf(self, token: str | None) -> str | None:
-        with self._lock:
-            entry = self._s.get(token or "")
-            if not entry or entry[0] < self.clock():
-                self._s.pop(token or "", None)
-                return None
-            return entry[1]
-
-    def end(self, token: str | None) -> None:
-        with self._lock:
-            self._s.pop(token or "", None)
-
-    def locked(self, ip: str) -> bool:
-        with self._lock:
-            recent = [t for t in self._fails.get(ip, []) if self.clock() - t < LOCK_MINUTES * 60]
-            self._fails[ip] = recent
-            return len(recent) >= MAX_FAILS
-
-    def failed(self, ip: str) -> None:
-        with self._lock:
-            self._fails.setdefault(ip, []).append(self.clock())
-
-
 # ------------------------------------------------------------ html
 
-CSS = """
-:root{--bg:#f7f6fb;--card:#fff;--ink:#22202b;--muted:#6b6780;--line:#e3e0ee;--brand:#8E7FB8;--brand-ink:#fff;
---ok:#2f7d4f;--bad:#b3261e;--warn:#8a5a00}
-@media (prefers-color-scheme:dark){:root{--bg:#17161c;--card:#211f29;--ink:#ecebf2;--muted:#a19db5;--line:#34313f;
---ok:#6fcf97;--bad:#ff8a80;--warn:#f2c94c}}
-a{color:var(--brand)}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
-header{display:flex;align-items:center;justify-content:space-between;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--card)}
-header a{color:var(--ink);text-decoration:none;font-weight:600;font-size:18px}
-main{max-width:860px;margin:24px auto;padding:0 16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:16px}
-h1{font-size:22px;margin:0 0 16px}h2{font-size:17px;margin:0 0 12px}
-table{width:100%;border-collapse:collapse}td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:start}
-th{color:var(--muted);font-weight:500;font-size:13px}
-label{display:block;margin:10px 0 4px;font-weight:500}.hint{color:var(--muted);font-size:13px;margin-top:2px}
-input,select,textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}
-textarea{font-family:ui-monospace,monospace;font-size:13px;direction:ltr;min-height:220px}
-input[type=checkbox]{width:auto}
-button,.btn{display:inline-block;padding:8px 14px;border-radius:8px;border:1px solid var(--brand);background:var(--brand);color:var(--brand-ink);font:inherit;cursor:pointer;text-decoration:none}
-button.ghost,.btn.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
-button.danger{background:var(--bad);border-color:var(--bad)}
-form.inline{display:inline}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}@media (max-width:640px){.grid{grid-template-columns:1fr}}
-.msg{padding:10px 14px;border-radius:8px;margin-bottom:16px;border:1px solid var(--line)}
-.msg.err{border-color:var(--bad);color:var(--bad)}.msg.ok{border-color:var(--ok);color:var(--ok)}
-.st-running{color:var(--ok)}.st-crashed{color:var(--bad)}.st-starting,.st-unknown{color:var(--warn)}.st-stopped{color:var(--muted)}
-pre{white-space:pre-wrap;direction:ltr;text-align:left;background:var(--bg);padding:10px;border-radius:8px;font-size:12.5px;max-height:360px;overflow:auto}
-.ltr{direction:ltr;unicode-bidi:embed}
-"""
 
 STATUS = {"running": "רץ", "stopped": "עצור", "crashed": "קרס, מנסה שוב", "starting": "מתחיל",
           "unknown": "לא ידוע (Docker לא עונה)"}
@@ -149,20 +81,6 @@ def missing_text(keys: list[str]) -> str:
     names = {k: v[0] for k, v in SECRET_LABELS.items()}
     names["TELEGRAM_CHAT"] = "חיבור טלגרם"
     return ", ".join(names.get(k, k) for k in keys)
-
-
-def e(x) -> str:
-    return html.escape(str(x), quote=True)
-
-
-def page(title: str, body: str, *, logged_in: bool = True, csrf: str = "",
-         header: str = '<a href="/">Hester · ניהול</a>') -> bytes:
-    logout = (f'<form class="inline" method="post" action="/logout"><input type="hidden" name="csrf" value="{e(csrf)}">'
-              f'<button class="ghost">יציאה</button></form>') if logged_in else ""
-    return f"""<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(title)} · Hester</title>
-<style>{CSS}</style></head><body><header>{header}{logout}</header>
-<main>{body}</main></body></html>""".encode()
 
 
 def hidden(csrf: str) -> str:
@@ -451,143 +369,6 @@ class AdminApp:
 
 
 # ------------------------------------------------------------ join (public)
-
-GMAIL_GUIDE = """
-<ol>
-<li>ודא שיש לך <b>אימות דו-שלבי</b> בחשבון Google:
-<a class="ltr" href="https://myaccount.google.com/signinoptions/two-step-verification" rel="noreferrer" target="_blank">myaccount.google.com/signinoptions/two-step-verification</a>.
-בלי זה Google לא נותן ליצור סיסמת אפליקציה.</li>
-<li>פתח <a class="ltr" href="https://myaccount.google.com/apppasswords" rel="noreferrer" target="_blank">myaccount.google.com/apppasswords</a>
-(התחבר עם <span class="ltr">{email}</span>).</li>
-<li>בשם האפליקציה כתוב <b>Hester</b> ולחץ <b>צור</b>.</li>
-<li>Google מציג סיסמה של 16 אותיות. העתק אותה לכאן (אפשר עם הרווחים).</li>
-</ol>
-<p class="hint">זו לא הסיסמה הרגילה שלך, והיא נותנת גישה רק למייל. אפשר לבטל אותה בכל רגע באותו עמוד,
-ואז Hester מפסיקה לעבוד מיד. אם אין לך את האפשרות הזו, ייתכן שהחשבון שייך לארגון שחוסם אותה: ספר למי ששלח לך את הקישור.</p>
-"""
-
-
-class JoinApp:
-    """The page an invited person opens: no login, the link itself is the key.
-    It can only fill in that one agent's Gmail app password and Telegram chat,
-    and it stops working once the setup is done."""
-
-    def __init__(self, manager: AgentManager, *, telegram=http_call, gmail_check=check_gmail, admin_name: str = ""):
-        self.m = manager
-        self.telegram = telegram
-        self.gmail_check = gmail_check
-        self.admin_name = admin_name
-        self.https = True  # always behind an HTTPS proxy: the client address comes from it
-        self.sessions = Sessions()  # only for counting bad links per address
-
-    def handle(self, method: str, path: str, form: dict, token, ip: str):
-        parts = path.strip("/").split("/")
-        if len(parts) < 2 or parts[0] != "join":
-            return 404, {}, self.page("לא נמצא", "<p>לא נמצא.</p>")
-        if self.sessions.locked(ip):
-            return 429, {}, self.page("נסה מאוחר יותר", "<p>יותר מדי ניסיונות. נסה שוב מאוחר יותר.</p>")
-        name = self.m.invite_for(parts[1])
-        if name is None:
-            self.sessions.failed(ip)
-            return 404, {}, self.page("הקישור לא תקף", '<div class="card"><h1>הקישור לא תקף</h1>'
-                                      '<p>אולי פג תוקפו או שההקמה כבר הסתיימה. בקש קישור חדש ממי ששלח לך.</p></div>')
-        base = f"/join/{parts[1]}"
-        step = parts[2] if len(parts) > 2 else ""
-        err = ""
-        if method == "POST" and step == "gmail":
-            err = self.save_gmail(name, form)
-            if not err:
-                return 303, {"Location": base}, b""
-        elif method == "POST" and step == "telegram":
-            err = self.connect(name)
-            if not err and not self.m.invite_pending(name):
-                return 200, {}, self.join_page(name, base)  # done: the link no longer opens
-            if not err:
-                return 303, {"Location": base}, b""
-        elif method == "POST":
-            return 404, {}, self.page("לא נמצא", "<p>לא נמצא.</p>")
-        return (400 if err else 200), {}, self.join_page(name, base, err)
-
-    def page(self, title: str, body: str) -> bytes:
-        return page(title, body, logged_in=False, header="<span>Hester</span>")
-
-    def save_gmail(self, name: str, form: dict) -> str:
-        if form.get("consent") != "on":
-            return "צריך לסמן שקראת והבנת לאן המיילים עוברים."
-        password = "".join((form.get("password") or "").split())
-        if not re.fullmatch(r"[A-Za-z]{16}", password):
-            return "סיסמת אפליקציה היא 16 אותיות באנגלית. העתק אותה שוב מ-Google."
-        problem = self.gmail_check(self.m.settings(name).email, password)
-        if problem:
-            return problem
-        self.m.set_secrets(name, {"AGENT_IMAP_PASSWORD": password})
-        return ""
-
-    def connect(self, name: str) -> str:
-        token = self.m.secret(name, "TELEGRAM_BOT_TOKEN")
-        code = self.m.invite_code(name)
-        if not token or not code:
-            return "הבוט עוד לא מוכן. ספר למי ששלח לך את הקישור."
-        try:
-            found = find_start_chat(self.telegram(token), code)
-        except Exception as x:
-            return f"טלגרם לא ענה ({type(x).__name__}). נסה שוב בעוד דקה."
-        if not found:
-            return "עוד לא ראיתי את ההודעה. לחץ על הקישור לבוט, ואז על Start בטלגרם, וחזור לכאן."
-        self.m.set_chat_id(name, found[0])
-        if not self.m.missing(name):
-            self.m.end_invite(name)  # the link is used up
-            self.m.start(name)
-        return ""
-
-    def join_page(self, name: str, base: str, err: str = "") -> bytes:
-        s = self.m.settings(name)
-        have = self.m.secrets_set(name)
-        who = f" של {e(self.admin_name)}" if self.admin_name else ""
-        intro = (f'<h1>הקמת Hester עבור <span class="ltr">{e(s.email)}</span></h1>'
-                 f'<p>Hester היא עוזרת למייל שעובדת דרך טלגרם. שני צעדים קצרים ואתה בפנים.</p>')
-        error = f'<div class="msg err">{e(err)}</div>' if err else ""
-        if have["AGENT_IMAP_PASSWORD"]:
-            step1 = '<div class="card"><h2>1. גישה ל-Gmail ✓</h2><p class="hint">נשמר ונבדק.</p></div>'
-        else:
-            step1 = (f'<div class="card"><h2>1. גישה ל-Gmail</h2>{GMAIL_GUIDE.format(email=e(s.email))}'
-                     f'<form method="post" action="{base}/gmail">'
-                     f'<label>סיסמת אפליקציה</label><input name="password" class="ltr" autocomplete="off" '
-                     f'placeholder="xxxx xxxx xxxx xxxx" required>'
-                     f'<label><input type="checkbox" name="consent" required> הבנתי: המיילים שלי נקראים בשרת{who} '
-                     f'ונשלחים לקריאה למודל בינה מלאכותית דרך <span class="ltr">OpenRouter</span>. Hester לא שולחת מייל בשמי: היא שומרת טיוטות, '
-                     f'ושואלת אותי בטלגרם לפני כל דבר שהכללים לא מתירים.</label>'
-                     f'<p><button>בדיקה ושמירה</button></p></form>'
-                     f'<p class="hint">הסיסמה נבדקת מול Gmail לפני שהיא נשמרת, ולא מוצגת שוב לאף אחד.</p></div>')
-        if self.m.chat_id(name):
-            step2 = '<div class="card"><h2>2. טלגרם ✓</h2></div>'
-        elif not have["AGENT_IMAP_PASSWORD"]:
-            step2 = '<div class="card"><h2>2. טלגרם</h2><p class="hint">אחרי הצעד הראשון.</p></div>'
-        else:
-            link = self.bot_link(name)
-            step2 = (f'<div class="card"><h2>2. טלגרם</h2><ol>'
-                     f'<li>אם אין לך טלגרם, התקן אותו בטלפון.</li>'
-                     f'<li>פתח את הבוט שלך: {link}</li>'
-                     f'<li>בטלגרם לחץ <b>Start</b> (או <b>התחל</b>).</li>'
-                     f'<li>חזור לכאן ולחץ:</li></ol>'
-                     f'<form method="post" action="{base}/telegram"><button>לחצתי Start</button></form></div>')
-        if self.m.chat_id(name) and have["AGENT_IMAP_PASSWORD"]:
-            body = ('<div class="card"><h1>הכל מוכן ✓</h1><p>Hester עובדת. כתוב לה בטלגרם, למשל:</p>'
-                    '<ul><li>מה הגיע היום?</li><li>תענה למיילים החדשים</li><li>מה קוד האבטחה מפייסבוק?</li></ul>'
-                    '<p class="hint">תשובות נשמרות כטיוטות ב-Gmail שלך, ואתה לוחץ שלח. הקישור הזה כבר לא פעיל.</p></div>')
-            return self.page("מוכן", body)
-        return self.page("הקמה", intro + error + step1 + step2)
-
-    def bot_link(self, name: str) -> str:
-        code = self.m.invite_code(name)
-        try:
-            bot = self.telegram(self.m.secret(name, "TELEGRAM_BOT_TOKEN"))("getMe", {}).get("username", "")
-        except Exception:
-            bot = ""
-        if not bot or not code:
-            return "(הבוט עוד לא מוכן. ספר למי ששלח לך את הקישור)"
-        url = f"https://t.me/{bot}?start={code}"
-        return f'<a class="ltr" href="{e(url)}" rel="noreferrer" target="_blank">@{e(bot)}</a>'
 
 
 # ------------------------------------------------------------ http

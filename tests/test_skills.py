@@ -224,3 +224,13 @@ def test_approve_by_hand(cfg, capsys):  # noqa: F811
     assert skills_command(cfg, "approve", "double", ask=lambda _: "n") == 1
     assert skills_command(cfg, "approve", "double", ask=lambda _: "y") == 0
     assert "x['n'] * 2" in capsys.readouterr().out and skills.approved(skills.load("double"))
+
+
+def test_the_console_shows_all_of_a_script(tmp_path, monkeypatch, capsys):
+    from agent.app import ConsoleApprover
+    long_script = DOUBLE + "".join(f"# line {i}\n" for i in range(400))
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    run({"steps": [save(script=long_script)]}, tmp_path, ConsoleApprover())
+    assert "# line 399" in capsys.readouterr().out
+    skills = Skills(tmp_path / "skills")
+    assert skills.approved(skills.load("double"))

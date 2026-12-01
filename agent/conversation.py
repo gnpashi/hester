@@ -46,7 +46,7 @@ class Conversation:
     _meta: dict[str, tuple] = field(default_factory=dict)  # email id -> (sender, date)
     _next: int = 1
     _last: float = 0.0
-    # Requests in one conversation may run at the same time (agent/__main__.py).
+    # Requests in one conversation may run at the same time (agent/bot.py).
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     def reset(self) -> None:

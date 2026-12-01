@@ -1,0 +1,289 @@
+"""Wiring for one run: the config, the mailbox, the models, the state, and
+running a plan through the interpreter. Used by the command line (`run`,
+`watch`) and by the Telegram bot (agent/bot.py)."""
+
+from __future__ import annotations
+
+import threading
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+from . import log as flowlog
+from .approvals.telegram import TelegramApprover, http_call, token_from_env
+from .categories import load_categories
+from .connectors.drafts import DraftsConfig, DraftsOutbox
+from .connectors.eml import load_folder
+from .connectors.imap import ImapConfig, fetch_items
+from .connectors.mailbox import ImapMailbox, MailboxConfig
+from .connectors.smtp import SmtpConfig, SmtpOutbox
+from .files import Files
+from .interpreter import (ALWAYS, ONCE, REJECT, ApprovalRequest, Interpreter, RecordingMailbox, RecordingOutbox,
+                          RejectAll, validate_plan)
+from .models import Drafter, ModelConfig, OpenRouterClient, Planner, Reader
+from .rules_file import append_rule, load_policy, merge_suggestions
+from .sandbox import make_sandbox
+from .state import State
+from .store import MemoryStore
+from .summary import unverified_note
+from .upkeep import always_suggestions, stale_rules
+
+
+class ConsoleApprover:
+    def ask(self, request: ApprovalRequest) -> str:
+        print("\n--- approval needed ---------------------------------")
+        print(f"{request.action} to {', '.join(request.targets)}")
+        print(f"why: {request.reason}")
+        lab = request.label.to_dict()
+        warning = unverified_note(lab)
+        if warning:
+            print(warning.strip())
+        print(f"data from: {', '.join(lab['senders']) or '(none)'}  "
+              f"verified: {lab['sender_verified']}  categories: {', '.join(lab['categories']) or '-'}")
+        # Code to approve is shown in full: the owner must read all of it.
+        print(request.preview if request.action == "approve_script" else request.preview[:1500])
+        if request.action == "approve_script":
+            return ONCE if input("approve this exact script? [y/N] ").strip().lower() in ("y", "yes") else REJECT
+        answer = input("[o]nce / [a]lways / [r]eject (default reject): ").strip().lower()
+        return {"o": ONCE, "a": ALWAYS}.get(answer[:1], REJECT)
+
+
+def load_config(path: str) -> dict:
+    cfg = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    base = Path(path).resolve().parent
+    cfg["_base"] = base
+    cfg["_file"] = Path(path).name
+    return cfg
+
+
+def rules_path(cfg: dict) -> Path:
+    return cfg["_base"] / cfg.get("rules", "rules")
+
+
+def log_path(cfg: dict) -> Path:
+    return cfg["_base"] / cfg.get("log", "flows.jsonl")
+
+
+def config_now(cfg: dict) -> datetime:
+    if not cfg.get("now"):
+        return datetime.now().astimezone()
+    t = datetime.fromisoformat(str(cfg["now"]))
+    return t if t.tzinfo else t.astimezone()  # always with a zone, like every email date
+
+
+def upkeep_notes(cfg: dict) -> list[str]:
+    """Suggestions for keeping the rules tidy. Nothing changes without the owner."""
+    policy = load_policy(rules_path(cfg))
+    entries = list(flowlog.read(log_path(cfg)))
+    notes = []
+    for rule, last in stale_rules(policy, entries, config_now(cfg).date()):
+        notes.append(f"unused since {last}: {rule.id}   remove: python -m agent rules rm {rule.id}")
+    for s in always_suggestions(policy, entries):
+        notes.append(f"approved {s.times} times: {s.action} -> {s.target}   make permanent: {s.command()}")
+    for ids in merge_suggestions(rules_path(cfg)):
+        notes.append(f"same rule, different destinations: {', '.join(ids)}   "
+                     f"merge: python -m agent rules merge {' '.join(ids)}")
+    return notes
+
+
+def finish_run(cfg: dict, *, policy_before, result, request: str, plan: dict, now=None) -> list[str]:
+    """After a run: write "approve always" rules into the rules file and log the run.
+    Returns the ids of the rules that were added."""
+    added = [r for r in result.policy.rules if r not in policy_before.rules]
+    for rule in added:
+        append_rule(rules_path(cfg), rule, note=f'added by "approve always" on {rule.created}')
+    flowlog.write_run(log_path(cfg), request=request, plan=plan, result=result,
+                      added_rules=[r.id for r in added], now=now)
+    return [r.id for r in added]
+
+
+def reads_mail(plan) -> bool:
+    """Whether a plan has a fetch step anywhere. A plan that doesn't (a
+    reminder, a memory, a skill) skips the mailbox: no IMAP connection."""
+    if isinstance(plan, dict):
+        return "fetch" in plan or any(reads_mail(v) for v in plan.values())
+    if isinstance(plan, list):
+        return any(reads_mail(v) for v in plan)
+    return False
+
+
+def build(cfg: dict, *, interactive: bool, seen_ids: set[str] | None = None, fetch_mail: bool = True):
+    base: Path = cfg["_base"]
+    policy = load_policy(rules_path(cfg))
+    categories = load_categories(base / cfg.get("categories", "categories.yaml"))
+    now = config_now(cfg)
+
+    src = cfg.get("source", {})
+    if src.get("type") not in ("imap", "eml"):
+        raise SystemExit("config: source.type must be 'eml' or 'imap'")
+    if not fetch_mail:
+        items, read = [], set()
+    elif src.get("type") == "imap":
+        items, read = fetch_items(ImapConfig(**{k: v for k, v in src.items() if k != "type"}), categories, now=now)
+    elif src.get("type") == "eml":
+        items = load_folder(base / src["path"], authserv_id=src["authserv_id"], categories=categories)
+        read = set()
+
+    out = cfg.get("outbox", {"type": "record"})
+    fields = {k: v for k, v in out.items() if k != "type"}
+    if out.get("type") == "smtp":
+        outbox = SmtpOutbox(SmtpConfig(**fields))
+    elif out.get("type") == "drafts":
+        outbox = DraftsOutbox(DraftsConfig(**fields))
+    elif out.get("type") == "record":
+        outbox = RecordingOutbox()
+    else:
+        raise SystemExit("config: outbox.type must be 'record', 'drafts' or 'smtp'")
+
+    model_cfg = ModelConfig(**cfg.get("models", {}))
+    return policy, MemoryStore(items, read_ids=read, seen_ids=seen_ids or set()), outbox, model_cfg, now
+
+
+def make_mailbox(cfg: dict):
+    """Where archive / mark_read / label / trash happen. Without a
+    `mailbox_actions` section they are only recorded, never done."""
+    mb = cfg.get("mailbox_actions") or {"type": "record"}
+    if mb.get("type") == "imap":
+        return ImapMailbox(MailboxConfig(**{k: v for k, v in mb.items() if k != "type"}))
+    if mb.get("type") == "record":
+        return RecordingMailbox()
+    raise SystemExit("config: mailbox_actions.type must be 'record' or 'imap'")
+
+
+def make_host(cfg: dict):
+    """Server commands, only if the owner turned them on (`host_commands`)."""
+    hc = cfg.get("host_commands")
+    if not hc:
+        return None
+    from .connectors.host import HostCommands
+    return HostCommands(**hc)
+
+
+def server_for(cfg: dict, host, client=None):
+    """The server agent, when server commands are on."""
+    if host is None:
+        return None
+    from .server_agent import ServerAgent
+    return ServerAgent(client or OpenRouterClient(ModelConfig(**cfg.get("models", {}))), host)
+
+
+def open_state(cfg: dict) -> State:
+    return State(cfg["_base"] / cfg.get("state", "state.sqlite"))
+
+
+def files_for(cfg: dict) -> Files:
+    """The owner's folder of files the agent writes (JSON, text)."""
+    return Files(cfg["_base"] / cfg.get("files", "files"))
+
+
+def skills_for(cfg: dict):
+    """The owner's skills (instructions, and scripts they approved)."""
+    from .skills import Skills
+    return Skills(cfg["_base"] / (cfg.get("skills") or {}).get("folder", "skills"))
+
+
+def planner_context(cfg: dict, conversation=None) -> str:
+    """What the planner may know besides the request: the time (for
+    reminders), the owner's memory and scheduled tasks (the owner's own words
+    only), the names of the owner's files, and the conversation so far.
+    Never any email content."""
+    now = config_now(cfg)
+    lines = [f"Now: {now.isoformat(timespec='minutes')} ({now.strftime('%A')})"]
+    state = open_state(cfg)
+    try:
+        facts, tasks = state.facts(), [r for r in state.reminders() if r["request"]]
+    finally:
+        state.close()
+    if facts:
+        lines.append("The owner asked you to remember:\n" + "\n".join(f"  m{f['id']}: {f['text']}" for f in facts))
+    if tasks:
+        lines.append("Scheduled tasks:\n" + "\n".join(
+            f"  {r['due'].isoformat(timespec='minutes')}" + (f" every {r['every']}" if r["every"] else "")
+            + f": {r['text']}" for r in tasks))
+    skills = skills_for(cfg).context()
+    if skills:
+        lines.append(skills)
+    names = files_for(cfg).names()
+    if names:
+        lines.append("The owner's files: " + ", ".join(names[:50]) + (" ..." if len(names) > 50 else ""))
+    earlier = conversation.context() if conversation is not None else ""
+    return "\n".join(lines) + (f"\n\n{earlier}" if earlier else "")
+
+
+def make_plan(cfg: dict, request: str, client, conversation=None) -> dict:
+    categories = load_categories(cfg["_base"] / cfg.get("categories", "categories.yaml"))
+    check = validate_plan if conversation is None else (lambda p: validate_plan(conversation.resolve(p)))
+    return Planner(client, categories.names()).plan(request, check, context=planner_context(cfg, conversation))
+
+
+def logged(cfg: dict, request: str, stage: str, fn):
+    """Run fn(); if it raises, write the error to the flow log first, so a
+    crashed run never disappears without a trace."""
+    try:
+        return fn()
+    except Exception as e:
+        try:
+            flowlog.write_error(log_path(cfg), request=request, error=e, stage=stage)
+        except Exception:
+            pass  # the log itself failing must not hide the real error
+        raise
+
+
+def run_once(cfg: dict, request: str, plan: dict, *, approver, reader=None, drafter=None, again: bool = False,
+             thread: int = 0):
+    """One run: fetch, run the plan, remember what happened, log it.
+    Returns (result, outbox, ids of rules added by "approve always").
+    If it crashes, the error is written to the flow log and raised again.
+    `thread` is the Telegram topic a reminder set in this run goes back to."""
+    return logged(cfg, request, "running",
+                  lambda: _run_once(cfg, request, plan, approver=approver, reader=reader, drafter=drafter, again=again,
+                                    thread=thread))
+
+
+_finish_lock = threading.Lock()  # parallel runs: one at a time writes rules and the log
+
+
+def _run_once(cfg: dict, request: str, plan: dict, *, approver, reader, drafter, again: bool, thread: int = 0):
+    state = open_state(cfg)
+    try:
+        if again:
+            state.forget_rejections()
+        policy, store, outbox, model_cfg, now = build(cfg, interactive=False, seen_ids=state.seen_ids(),
+                                                      fetch_mail=reads_mail(plan))
+        client = None
+        if reader is None or drafter is None:
+            client = OpenRouterClient(model_cfg)
+            reader, drafter = reader or Reader(client), drafter or Drafter(client)
+        host = make_host(cfg)
+        result = Interpreter(policy=policy, store=store, reader=reader, drafter=drafter, outbox=outbox,
+                             approver=approver, now=now, memory=state, mailbox=make_mailbox(cfg),
+                             host=host, server=server_for(cfg, host, client), files=files_for(cfg),
+                             thread=thread, skills=skills_for(cfg), sandbox=make_sandbox(cfg)).run(plan)
+        if hasattr(approver, "finish"):
+            approver.finish()
+        state.finish_items(result.fetched, result.failed, now)
+        with _finish_lock:
+            added = finish_run(cfg, policy_before=policy, result=result, request=request, plan=plan)
+        return result, outbox, added
+    finally:
+        state.close()
+
+
+def make_approver(cfg: dict, *, interactive: bool, reject_all: bool):
+    if reject_all:
+        return RejectAll()
+    approvals = cfg.get("approvals", {"type": "console"})
+    kind = approvals.get("type", "console")
+    if kind == "telegram":
+        if not approvals.get("chat_id"):
+            raise SystemExit("config: approvals.chat_id is missing; run: python -m agent telegram setup")
+        return TelegramApprover(
+            call=http_call(token_from_env(approvals.get("token_env", "TELEGRAM_BOT_TOKEN"))),
+            chat_id=int(approvals["chat_id"]),
+            timeout_seconds=float(approvals.get("timeout_seconds", 300)),
+            max_per_hour=int(approvals.get("max_per_hour", 10)),
+        )
+    if kind == "console":
+        return ConsoleApprover() if interactive else RejectAll()
+    raise SystemExit("config: approvals.type must be 'console' or 'telegram'")

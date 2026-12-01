@@ -16,7 +16,7 @@ is a scheduled task: when it is due, its text runs as a request, as if the
 owner had typed it.
 
 And the owner's memory: short facts the owner asked the agent to remember.
-Only the owner's own words go in (agent/interpreter.py refuses anything that
+Only the owner's own words go in (agent/owner_actions.py refuses anything that
 came from an email), because the planner reads them on every request.
 """
 

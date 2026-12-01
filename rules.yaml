@@ -1,0 +1,32 @@
+# Routing map. Everything that is not allowed here is blocked or asked about.
+default: ask        # ask | deny
+
+rules:
+  # Reply to whoever sent the email, using only that email's content.
+  - id: reply-to-sender
+    allow:
+      action: send_email
+      to: "$origin.sender"
+      data_from: "$origin"
+    require:
+      sender_verified: true
+
+  # Bank emails may be written into the budget app.
+  - id: bank-to-budget
+    allow:
+      action: write_app
+      app: budget
+      categories: [bank]
+
+  # Bank data never leaves by email or HTTP. Deny always wins.
+  - id: bank-never-out
+    deny:
+      categories: [bank]
+      action: [send_email, http_request]
+
+  # Personal and home emails may be forwarded to my partner.
+  - id: forward-to-partner
+    allow:
+      action: send_email
+      to: [partner@example.com]
+      categories: [personal, home]

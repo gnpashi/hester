@@ -98,7 +98,7 @@ class ImapMailbox:
                 pass
 
     def _move(self, conn, uid: bytes, folder: str) -> None:
-        caps = {c.upper() if isinstance(c, str) else c.decode().upper() for c in getattr(conn, "capabilities", ())}
+        caps = _capabilities(conn)
         if "MOVE" in caps:
             _ok(conn.uid("MOVE", uid, _quote(folder)), f"move to {folder}")
             return
@@ -108,6 +108,20 @@ class ImapMailbox:
         _ok(conn.uid("COPY", uid, _quote(folder)), f"copy to {folder}")
         _ok(conn.uid("STORE", uid, "+FLAGS", r"(\Deleted)"), "flag the moved original")
         _ok(conn.uid("EXPUNGE", uid), "remove the moved original")
+
+
+def _capabilities(conn) -> set[str]:
+    """Ask the server after login: many servers (Gmail among them) announce
+    MOVE only once logged in, and imaplib keeps the list from before."""
+    caps = {c.upper() if isinstance(c, str) else c.decode().upper() for c in getattr(conn, "capabilities", ())}
+    try:
+        status, data = conn.capability()
+        if status == "OK" and data and data[0]:
+            line = data[0].decode() if isinstance(data[0], bytes) else str(data[0])
+            caps |= {c.upper() for c in line.split()}
+    except Exception:
+        pass  # keep what the greeting said
+    return caps
 
 
 def _ok(result, what: str):

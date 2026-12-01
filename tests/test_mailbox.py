@@ -218,3 +218,14 @@ def test_run_summary_and_memory_for_mailbox_actions(workdir):  # noqa: F811
     again, outbox, _ = run_once(cfg, "archive newsletters", plan, approver=ScriptedApprover(),
                                 reader=ManifestReader(), drafter=LeakyDrafter())
     assert {e["verdict"] for e in again.acts()} == {"repeat"}
+
+
+def test_imap_capabilities_are_asked_after_login():
+    """Found on real Gmail: MOVE is announced only after login."""
+    class Gmail(FakeServer):
+        def capability(self):
+            return "OK", [b"IMAP4rev1 UNSELECT IDLE NAMESPACE QUOTA ID XLIST CHILDREN X-GM-EXT-1 UIDPLUS MOVE"]
+
+    server = Gmail(caps=("IMAP4REV1", "AUTH=XOAUTH2", "AUTH=PLAIN"))
+    make(server).archive("email:<abc@x.example>")
+    assert ("MOVE", b"7", '"[Gmail]/All Mail"') in server.calls

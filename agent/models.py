@@ -266,7 +266,10 @@ A plan is {"steps": [...]}. Step kinds:
   {"act": {"trash": {"email": "<email>"}}}
       Tidy the owner's mailbox: "<email>" is the email itself, e.g. "m".
   {"report": ["<value>", ...]}
-      Shows something to the owner. Use it to tell the owner what happened.
+      Shows something to the owner: answers, summaries, what was found.
+      Don't report that an action happened ("Archived ..."): an action can
+      be blocked or fail, and the run summary already lists every action
+      with its real result.
 
 Values: a bare string is a reference: a name you defined, optionally with
 fields: "m", "m.sender", "info.summary". An email has the fields id, sender,

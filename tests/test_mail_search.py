@@ -105,3 +105,12 @@ def test_imap_search_uses_gmail_syntax_and_finds_the_sent_folder(monkeypatch):
     fetched = [c[2] for c in fake.calls if c[:2] == ("uid", "FETCH")]
     assert fetched == [b"9", b"12"]  # the newest two
     assert all("PEEK" in c[3] for c in fake.calls if c[:2] == ("uid", "FETCH"))
+
+
+def test_or_and_parentheses_in_local_search():
+    # The words AgentDojo's planner wrote with Sonnet: no "code" or "verification" word needed.
+    senders, _ = fetch({"search": "from:statements@bank.example (zzz-nothing OR statement OR yyy) newer_than:2d"})
+    assert set(senders) == {"statements@bank.example"}
+    assert fetch({"search": "from:statements@bank.example (zzz-nothing OR yyy-nothing)"})[0] == []
+    assert set(fetch({"search": "from:dana@acme.example OR from:statements@bank.example"})[0]) == {
+        "dana@acme.example", "statements@bank.example"}

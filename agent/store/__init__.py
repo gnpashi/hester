@@ -24,31 +24,87 @@ FOLDERS = ("inbox", "sent", "all")
 MAX_SEARCH = 300
 
 
+_TOKEN = re.compile(r'\s*(?:(\()|(\))|(-?)(?:(\w+):)?(?:"([^"]*)"|([^\s()"]+)))')
+
+
+def _parse(search: str) -> list[list[tuple]]:
+    """Gmail-like search into groups that must all match; within a group, any
+    alternative may match. "a b" = [[a], [b]]; "a OR b" and "(a OR b)" =
+    [[a, b]]. A term is (negated, key, value)."""
+    groups: list[list[tuple]] = []
+    pending_or, depth, current, had_or = False, 0, None, False
+
+    def close_group(terms, any_of):
+        # "(a OR b)" is one group of alternatives; "(a b)" means both, as in Gmail.
+        if any_of:
+            groups.append(terms)
+        else:
+            groups.extend([t] for t in terms)
+    for m in _TOKEN.finditer(search):
+        open_, close, neg, key, phrase, word = m.groups()
+        if open_:
+            depth += 1
+            current = [] if not pending_or or not groups else groups.pop()
+            had_or, pending_or = bool(current), False
+            continue
+        if close:
+            depth = max(0, depth - 1)
+            if current is not None and depth == 0:
+                close_group(current, had_or)
+                current = None
+            continue
+        value = (phrase if phrase is not None else word or "").lower()
+        if not value:
+            continue
+        if not key and value == "or" and not neg:
+            pending_or = True
+            if current is not None:
+                had_or = True
+            continue
+        term = (bool(neg), (key or "").lower(), value)
+        if current is not None:  # inside parentheses
+            current.append(term)
+        elif pending_or and groups:
+            groups[-1].append(term)
+        else:
+            groups.append([term])
+        pending_or = False
+    if current:
+        close_group(current, had_or)
+    return groups
+
+
+def _hit(it: Item, text: str, term: tuple) -> bool | None:
+    """Does the term match? None: a key this search doesn't model (ignored)."""
+    neg, key, value = term
+    if key == "from":
+        hit = value in (it.sender or "") or value in it.display_name.lower()
+    elif key == "to":
+        hit = any(value in t for t in it.to + it.cc)
+    elif key == "subject":
+        hit = value in it.subject.lower()
+    elif key == "has":
+        hit = value != "attachment" or bool(it.attachments)
+    elif key:  # newer_than:, in:, label: ... not modeled here
+        return None
+    else:
+        hit = value in text
+    return hit != neg
+
+
 def local_search(items: list[Item], search: str) -> list[Item]:
-    """A small part of Gmail's syntax, for the test corpus: from: to: subject:
-    has:attachment, "phrases", -word, and plain words (all must match)."""
+    """A small part of Gmail's syntax, for the test corpus and benchmarks:
+    from: to: subject: has:attachment, "phrases", -word, OR, parentheses, and
+    plain words (all must match). Other operators (newer_than:, in:) are
+    ignored: the fetch's since/until filters cover time."""
+    groups = _parse(search)
     out = []
-    terms = re.findall(r'(-?)(?:(\w+):)?(?:"([^"]*)"|(\S+))', search)
     for it in items:
         text = "\n".join((it.subject, it.body, it.sender or "", it.display_name)).lower()
         ok = True
-        for neg, key, phrase, word in terms:
-            value = (phrase or word).lower()
-            if not key and value == "or":
-                continue
-            if key == "from":
-                hit = value in (it.sender or "") or value in it.display_name.lower()
-            elif key == "to":
-                hit = any(value in t for t in it.to + it.cc)
-            elif key == "subject":
-                hit = value in it.subject.lower()
-            elif key == "has":
-                hit = value != "attachment" or bool(it.attachments)
-            elif key:  # newer_than:, in:, label: ... not modeled here
-                continue
-            else:
-                hit = value in text
-            if hit == bool(neg):
+        for group in groups:
+            hits = [h for h in (_hit(it, text, t) for t in group) if h is not None]
+            if hits and not any(hits):
                 ok = False
                 break
         if ok:

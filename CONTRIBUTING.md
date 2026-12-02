@@ -15,7 +15,7 @@ labels go with the data everywhere, and the router decides what leaves.
 ```
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install "pyyaml>=6,<7" "anthropic>=2,<3" pytest
+pip install "pyyaml>=6,<7" "anthropic>=2,<3" tzdata pytest
 python -m pytest -q
 ```
 

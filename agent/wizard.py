@@ -213,6 +213,7 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
             init_folder(folder, email, provider, host)
             cfg = yaml.safe_load((folder / "config.yaml").read_text(encoding="utf-8"))
             one.write_config(cfg)
+    _ask_timezone(one, ask, out, reconfigure)
     have = one.secrets_set()
     cfg = one.config()
     host = cfg["source"]["host"]
@@ -327,6 +328,31 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
 
     out("\nAll set. Hester answers you in Telegram.")
     return 0
+
+
+def _ask_timezone(one, ask, out, reconfigure: bool) -> None:
+    """Reminders and "today" use the owner's clock, not the server's (a server
+    in Docker usually runs on UTC)."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    cfg = one.config()
+    if cfg.get("timezone") and not reconfigure:
+        out(f"Time zone: {cfg['timezone']}")
+        return
+    out("\nYour time zone, so reminders go off at your time (e.g. Asia/Jerusalem, Europe/London, "
+        "America/New_York).")
+    for _ in range(5):
+        name = ask(f"Time zone [{cfg.get('timezone') or 'Asia/Jerusalem'}]: ").strip() \
+            or cfg.get("timezone") or "Asia/Jerusalem"
+        try:
+            ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError):
+            out(f"I don't know {name!r}. Use a name like Europe/London.")
+            continue
+        cfg["timezone"] = name
+        one.write_config(cfg)
+        out(f"✓ Time zone: {name}")
+        return
+    out("Keeping the server's clock for now. Run setup again to set a time zone.")
 
 
 def _set_authserv(one, found: str | None, out) -> None:

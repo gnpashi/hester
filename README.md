@@ -149,21 +149,24 @@ python -m agent bot --config config.imap.yaml       # send requests from Telegra
   conversation.
 - **Reminders.** "Remind me tomorrow at 9 to call the bank", "every day at
   18:00 ...", "in 20 minutes ...". They come to the chat (and topic) where
-  you asked. `/reminders` lists them, each with its own `/cancel_<n>`. The
+  you asked. `/reminders` lists them. The
   time always comes from your request; a reminder's text can come from an
   email ("remind me about Dana's email on Sunday"), and then it carries the
-  unverified-sender warning when it goes off.
+  unverified-sender warning when it goes off. To cancel one, just ask
+  ("cancel the dentist reminder"). Times are in your
+  time zone (`timezone: Asia/Jerusalem` in the config; the setup wizard asks),
+  not the server's, which in Docker is usually UTC.
 - **Scheduled tasks.** "Every morning at 7 tell me what came in since
   yesterday", "on Sunday at 9 archive the newsletters". At that time the
   request runs by itself, as if you had typed it, and goes through the same
-  rules and approvals. They are listed under `/reminders` with a
-  `/cancel_<n>` each.
+  rules and approvals. They are listed under `/reminders`; ask her to stop
+  one ("stop the morning summary").
 - **Memory.** "Remember that my accountant is dana@example.com", "when I say
   'morning routine' I mean: what came in, and my reminders for today". The
-  planner sees these facts on every request. `/memory` lists them, each with
-  its own `/forget_<n>`, or ask "forget that ...". She also remembers on her
-  own lasting things your requests say ("send it to Dana, my accountant"),
-  and the reply shows each one with its `/forget_<n>`. Only your own words go in:
+  planner sees these facts on every request. `/memory` lists them; to remove
+  one, just ask ("forget that ..."). She also remembers on her own lasting
+  things your requests say ("send it to Dana, my accountant"), and the reply
+  says so. Only your own words go in:
   nothing an email says can be remembered or scheduled, because both are
   instructions the agent follows later.
 

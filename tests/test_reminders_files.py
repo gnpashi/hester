@@ -2,7 +2,7 @@
 
 import json
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -88,12 +88,15 @@ def test_a_reminder_from_an_unverified_email_warns(cfg, tmp_path):  # noqa: F811
 
 def test_reminders_can_be_listed_and_cancelled_in_the_bot(cfg):  # noqa: F811
     state = State(cfg["_base"] / "state.sqlite")
-    rid = state.add_reminder(NOW + timedelta(days=1), "call the bank", {})
-    api = ChatBot([message("/reminders"), message(f"/cancel_{rid}"), message("answer dana")])
+    rid = state.add_reminder(datetime(2026, 12, 3, 14, 0, tzinfo=timezone.utc), "call the bank", {})
+    cfg["timezone"] = "Asia/Jerusalem"  # 14:00 UTC is 16:00 there
+    api = ChatBot([message("/reminders"), message("cancel the bank reminder")])
+    cancel = {"steps": [{"act": {"cancel": {"reminder": {"lit": f"r{rid}"}}}}]}
     bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
-                plan_for=lambda t, c: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
-    assert "call the bank" in api.said[0] and f"/cancel_{rid}" in api.said[0]
-    assert api.said[1] == "Cancelled." and state.reminders() == []
+                plan_for=lambda t, c: cancel, reader=ManifestReader(), drafter=LeakyDrafter())
+    assert "03/12 16:00: call the bank" in api.said[0]  # on the owner's clock, not the server's
+    assert "/cancel" not in api.said[0] and "just tell me" in api.said[0]
+    assert api.said[1] == f"🗑 Cancelled reminder {rid}." and state.reminders() == []
 
 
 # ------------------------------------------------------------ files

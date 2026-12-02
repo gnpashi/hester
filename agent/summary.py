@@ -50,11 +50,10 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
     for e in reminders:
         every = {"day": ", every day", "week": ", every week"}.get(e.get("every") or "", "")
         what = "scheduled" if e["action"] == "schedule" else "reminder"
-        lines.append(f"  {what:12} {e['at'].replace('T', ' ')}{every}: {e.get('text', '')[:200]}"
-                     f"   (cancel: /cancel_{e['reminder']})")
+        lines.append(f"  {what:12} {e['at'].replace('T', ' ')}{every}: {e.get('text', '')[:200]}")
     for e in remembered:
         if e["action"] == "remember":
-            lines.append(f"  remembered   {e.get('text', '')[:200]}   (forget: /forget_{e['fact']})")
+            lines.append(f"  remembered   {e.get('text', '')[:200]}")
         else:
             lines.append(f"  forgot       m{e['fact']}")
     for e in skill_changes:
@@ -137,12 +136,13 @@ def chat_text(result, outbox, added_rules=()) -> str:
         if a in ("remind", "schedule"):
             every = {"day": ", every day", "week": ", every week"}.get(e.get("every") or "", "")
             what = "🗓 Scheduled" if a == "schedule" else "⏰ Reminder"
-            done.append(f"{what} for {e['at'].replace('T', ' ')[:16]}{every}: {e.get('text', '')[:200]}"
-                        f"  (cancel: /cancel_{e['reminder']})")
+            done.append(f"{what} for {e['at'].replace('T', ' ')[:16]}{every}: {e.get('text', '')[:200]}")
         elif a == "remember":
-            done.append(f"🧠 I'll remember: {e.get('text', '')[:200]}  (forget: /forget_{e['fact']})")
+            done.append(f"🧠 I'll remember: {e.get('text', '')[:200]}")
         elif a == "forget":
             done.append("🧠 Forgotten.")
+        elif a == "cancel":
+            done.append(f"🗑 Cancelled reminder {e['reminder']}.")
         elif a == "write_file":
             note = e.get("note") or e.get("path", "")
             done.append(f"📄 {note[:1].upper()}{note[1:]}")

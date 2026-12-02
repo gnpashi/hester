@@ -33,7 +33,7 @@ def test_a_fact_is_remembered_and_forgotten(tmp_path):
     result, state = run({"steps": [remember({"lit": "my accountant is dana@example.com"})]}, tmp_path)
     (e,) = result.acts()
     assert e["sent"] and e["targets"] == ["memory"]
-    assert "remembered   my accountant is dana@example.com   (forget: /forget_1)" in "\n".join(
+    assert "remembered   my accountant is dana@example.com" in "\n".join(
         summary_lines(result, RecordingOutbox(), full=True))
     assert [f["text"] for f in state.facts()] == ["my accountant is dana@example.com"]
     result, state = run({"steps": [{"act": {"forget": {"fact": {"lit": "m1"}}}}]}, tmp_path)
@@ -77,19 +77,22 @@ def test_the_planner_sees_memory_and_scheduled_tasks(cfg):  # noqa: F811
     state.add_fact("call me Guy", NOW)
     state.add_reminder(NOW + timedelta(hours=1), "what came in?", {}, "day", request=True)
     state.add_reminder(NOW + timedelta(hours=1), "plain reminder", {})
+    state.add_reminder(NOW + timedelta(hours=1), "text from an email", {"sources": ["email:1"]})
     text = planner_context(cfg)
     assert "m1: call me Guy" in text and "every day: what came in?" in text
-    assert "plain reminder" not in text
+    assert "plain reminder" in text and "r2: " in text  # so "cancel that reminder" works
+    assert "text from an email" not in text  # email text never reaches the planner
 
 
 def test_memory_in_the_bot(cfg):  # noqa: F811
     state = State(cfg["_base"] / "state.sqlite")
     fid = state.add_fact("my accountant is dana@example.com", NOW)
-    api = ChatBot([message("/memory"), message(f"/forget_{fid}"), message("answer dana")])
+    api = ChatBot([message("/memory"), message("forget who my accountant is")])
+    forget = {"steps": [{"act": {"forget": {"fact": {"lit": f"m{fid}"}}}}]}
     bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
-                plan_for=lambda t, c: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
-    assert "dana@example.com" in api.said[0] and f"/forget_{fid}" in api.said[0]
-    assert api.said[1] == "Forgotten." and state.facts() == []
+                plan_for=lambda t, c: forget, reader=ManifestReader(), drafter=LeakyDrafter())
+    assert "dana@example.com" in api.said[0] and "/forget" not in api.said[0] and "just tell me" in api.said[0]
+    assert api.said[1] == "🧠 Forgotten." and state.facts() == []
 
 
 # ------------------------------------------------------------ scheduled tasks
@@ -169,3 +172,35 @@ def test_a_reminder_for_a_deleted_topic_goes_to_the_main_chat(cfg):  # noqa: F81
 
     assert deliver_reminders(cfg, NoTopic(), now=NOW + timedelta(minutes=1)) == 2
     assert [s.split(": ")[1] for s in NoTopic.said] == ["first", "second"] and state.reminders() == []
+
+
+def test_cancel_a_reminder_by_asking(tmp_path):
+    _, state = run({"steps": [{"act": {"remind": {"at": {"lit": "tomorrow 09:00"}, "text": {"lit": "dentist"}}}}]},
+                   tmp_path)
+    (r,) = state.reminders()
+    result, state = run({"steps": [{"act": {"cancel": {"reminder": {"lit": f"r{r['id']}"}}}}]}, tmp_path)
+    assert result.acts()[0]["sent"] and state.reminders() == []
+    result, _ = run({"steps": [{"act": {"cancel": {"reminder": {"lit": "r99"}}}}]}, tmp_path)
+    assert result.acts()[0]["verdict"] == "deny"
+
+
+def test_an_email_cant_cancel_reminders(tmp_path):
+    _, state = run({"steps": [{"act": {"remind": {"at": {"lit": "tomorrow 09:00"}, "text": {"lit": "pay rent"}}}}]},
+                   tmp_path)
+    (r,) = state.reminders()
+    plan = {"steps": [*EMAIL_LOOP, {"for_each": "mails", "as": "m", "do": [
+        {"act": {"cancel": {"reminder": {"lit": r["id"]}}}}]}]}
+    result, state = run(plan, tmp_path)
+    assert result.acts()[0]["verdict"] == "deny" and len(state.reminders()) == 1
+
+
+def test_times_are_in_the_owners_time_zone():
+    from agent.app import config_now
+    from datetime import datetime, timezone
+    now = config_now({"timezone": "Asia/Jerusalem", "now": "2026-12-02T18:00:00"})
+    assert now.utcoffset().total_seconds() == 2 * 3600
+    assert config_now({"timezone": "Asia/Jerusalem"}).tzinfo.key == "Asia/Jerusalem"
+    utc_now = datetime.now(timezone.utc)
+    assert abs((config_now({"timezone": "Asia/Jerusalem"}) - utc_now).total_seconds()) < 5
+    with pytest.raises(SystemExit):
+        config_now({"timezone": "Mars/Olympus"})

@@ -10,7 +10,7 @@ from datetime import timedelta
 
 from .files import labeled, plain
 from .labels import Label, Origin
-from .plan import MAX_REMINDER_DAYS, MAX_REQUEST_CHARS, MAX_SKILL_RUNS, _fact_id
+from .plan import MAX_REMINDER_DAYS, MAX_REQUEST_CHARS, MAX_SKILL_RUNS, _fact_id, _reminder_id
 from .ports import ALWAYS, ONCE, REJECT, ApprovalRequest, _Abort
 from .router import ALLOW, ASK, DENY, Action, decide, make_always_rule
 from .skills import SkillError, make_skill
@@ -57,13 +57,19 @@ class OwnerActions:
         """Remember or forget a fact about the owner. Not routed (nothing
         leaves), but only the owner's own words: the planner reads the memory
         on every later request, so an email must never write to it."""
-        event["targets"] = ["memory"]
+        event["targets"] = ["reminders" if action == "cancel" else "memory"]
         try:
             if self.memory is None:
                 raise ValueError("memory needs the state file")
             if label.sources:
-                raise ValueError("only the owner's own words can be remembered, not something from an email")
-            if action == "remember":
+                raise ValueError("only the owner's own words can change reminders or memory, "
+                                 "not something from an email")
+            if action == "cancel":
+                rid = _reminder_id(operands["reminder"].data)
+                if rid is None or not self.memory.cancel_reminder(rid):
+                    raise ValueError(f"there is no reminder r{rid}")
+                extra = {"reminder": rid}
+            elif action == "remember":
                 fid = self.memory.add_fact(render(operands["fact"]), self.now)
                 extra = {"fact": fid, "text": " ".join(render(operands["fact"]).split())}
             else:

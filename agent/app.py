@@ -65,11 +65,28 @@ def log_path(cfg: dict) -> Path:
     return cfg["_base"] / cfg.get("log", "flows.jsonl")
 
 
+def owner_zone(cfg: dict):
+    """The owner's time zone (`timezone: Asia/Jerusalem`). Without it, the
+    machine's: on a server in Docker that is usually UTC, so "remind me at
+    18:00" would go off at 18:00 UTC. The setup wizard asks for it."""
+    name = cfg.get("timezone")
+    if not name:
+        return None
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        return ZoneInfo(str(name))
+    except (ZoneInfoNotFoundError, ValueError):
+        raise SystemExit(f"config: unknown timezone {name!r} (use a name like Asia/Jerusalem or Europe/London)")
+
+
 def config_now(cfg: dict) -> datetime:
+    zone = owner_zone(cfg)
     if not cfg.get("now"):
-        return datetime.now().astimezone()
+        return datetime.now(zone) if zone else datetime.now().astimezone()
     t = datetime.fromisoformat(str(cfg["now"]))
-    return t if t.tzinfo else t.astimezone()  # always with a zone, like every email date
+    if t.tzinfo:
+        return t
+    return t.replace(tzinfo=zone) if zone else t.astimezone()  # always with a zone, like every email date
 
 
 def upkeep_notes(cfg: dict) -> list[str]:
@@ -198,15 +215,21 @@ def planner_context(cfg: dict, conversation=None) -> str:
     lines = [f"Now: {now.isoformat(timespec='minutes')} ({now.strftime('%A')})"]
     state = open_state(cfg)
     try:
-        facts, tasks = state.facts(), [r for r in state.reminders() if r["request"]]
+        facts, waiting = state.facts(), state.reminders()
     finally:
         state.close()
     if facts:
         lines.append("The owner asked you to remember:\n" + "\n".join(f"  m{f['id']}: {f['text']}" for f in facts))
+    tasks = [r for r in waiting if r["request"]]
     if tasks:
         lines.append("Scheduled tasks:\n" + "\n".join(
-            f"  {r['due'].isoformat(timespec='minutes')}" + (f" every {r['every']}" if r["every"] else "")
+            f"  r{r['id']}: {r['due'].isoformat(timespec='minutes')}" + (f" every {r['every']}" if r["every"] else "")
             + f": {r['text']}" for r in tasks))
+    own = [r for r in waiting if not r["request"] and not r["label"].get("sources")]
+    if own:  # the owner's own reminders; ones made from an email's text stay out of the planner's sight
+        lines.append("Reminders:\n" + "\n".join(
+            f"  r{r['id']}: {r['due'].isoformat(timespec='minutes')}" + (f" every {r['every']}" if r["every"] else "")
+            + f": {r['text']}" for r in own[:50]))
     src = cfg.get("source") or {}
     if src.get("type") == "imap" and src.get("host") != "imap.gmail.com":
         lines.append("The mailbox is not Gmail: a fetch \"search\" matches plain words only "

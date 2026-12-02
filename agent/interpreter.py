@@ -230,7 +230,7 @@ class Interpreter(OwnerActions):
         if action in ("remind", "schedule"):
             self._remind(operands, label, event, request=action == "schedule")
             return
-        if action in ("remember", "forget"):
+        if action in ("remember", "forget", "cancel"):
             self._memory(action, operands, label, event)
             return
         if action in _SKILL_ACTIONS:

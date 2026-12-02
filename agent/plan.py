@@ -44,6 +44,7 @@ _ACT_FIELDS = {"send_email": {"to", "body", "subject", "in_reply_to"}, "write_ap
                "run_command": {"command"}, "server_task": {"task"},
                "remind": {"at", "text", "every"}, "write_file": {"path", "data", "mode"},
                "remember": {"fact"}, "forget": {"fact"}, "schedule": {"request", "at", "every"},
+               "cancel": {"reminder"},
                "save_skill": {"name", "description", "instructions", "script", "network", "timeout"},
                "approve_skill": {"name"}, "delete_skill": {"name"}}
 
@@ -53,6 +54,7 @@ _ACT_REQUIRED = {"send_email": {"to", "body"}, "write_app": {"app", "data"},
                  "run_command": {"command"}, "server_task": {"task"},
                  "remind": {"at", "text"}, "write_file": {"path", "data"},
                  "remember": {"fact"}, "forget": {"fact"}, "schedule": {"request", "at"},
+                 "cancel": {"reminder"},
                  "save_skill": {"name", "description"}, "approve_skill": {"name"}, "delete_skill": {"name"}}
 
 
@@ -106,6 +108,13 @@ def _lit_str(args: dict, key: str) -> str | None:
     if isinstance(v, dict) and set(v) == {"lit"} and isinstance(v["lit"], str) and v["lit"].strip():
         return v["lit"]
     return None
+
+
+def _reminder_id(x: Any) -> int | None:
+    """"r3", "3" or 3 -> 3."""
+    if isinstance(x, str):
+        x = x.strip().removeprefix("r")
+    return _fact_id(x)
 
 
 def _fact_id(x: Any) -> int | None:
@@ -252,6 +261,10 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
                     check_name(args["name"]["lit"])
                 except SkillError as e:
                     raise PlanError(str(e)) from None
+            if action == "cancel":
+                r = args["reminder"]
+                if not (isinstance(r, dict) and set(r) == {"lit"} and _reminder_id(r["lit"]) is not None):
+                    raise PlanError('cancel takes a reminder id: {"reminder": {"lit": "r3"}}')
             if action == "forget":
                 f = args["fact"]
                 if not (isinstance(f, dict) and set(f) == {"lit"} and _fact_id(f["lit"]) is not None):

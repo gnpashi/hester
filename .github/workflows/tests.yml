@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install
-        run: pip install "pyyaml>=6,<7" "anthropic>=2,<3" pytest
+        run: pip install "pyyaml>=6,<7" "anthropic>=2,<3" tzdata pytest
       # No secrets: every test uses fakes for the models, the mailbox and Telegram.
       - name: Test
         run: python -m pytest -q

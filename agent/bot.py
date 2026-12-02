@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-from .app import config_now, logged, make_approver, make_plan, open_state, run_once, skills_for
+from .app import config_now, logged, make_approver, make_plan, open_state, owner_zone, run_once, skills_for
 from .approvals.telegram import TelegramError
 from .conversation import SMALL_TALK, Conversation, small_talk
 from .models import ModelConfig, make_client
@@ -142,8 +142,9 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
 
 
 def bot_shortcut(cfg: dict, approver, text: str, conv: Conversation) -> bool:
-    """Answers that need no model: small talk, /new, /reminders, /cancel_<n>,
-    /memory, /forget_<n>. Returns True if the message was one of them."""
+    """Answers that need no model: small talk, /new, /reminders, /memory,
+    /skills. Returns True if the message was one of them. Cancelling and
+    forgetting are just requests ("cancel the dentist reminder")."""
     kind = small_talk(text)
     if kind == "new":
         conv.reset()
@@ -153,29 +154,11 @@ def bot_shortcut(cfg: dict, approver, text: str, conv: Conversation) -> bool:
     if text.split("@")[0] == "/reminders":
         approver.say(reminders_text(cfg))
         return True
-    if text.startswith("/cancel_"):
-        n = text.split("@")[0].removeprefix("/cancel_")
-        state = open_state(cfg)
-        try:
-            ok = n.isdigit() and state.cancel_reminder(int(n))
-        finally:
-            state.close()
-        approver.say("Cancelled." if ok else "There's no such reminder or task.")
-        return True
     if text.split("@")[0] == "/skills":
         approver.say(skills_text(cfg))
         return True
     if text.split("@")[0] == "/memory":
         approver.say(memory_text(cfg))
-        return True
-    if text.startswith("/forget_"):
-        n = text.split("@")[0].removeprefix("/forget_")
-        state = open_state(cfg)
-        try:
-            ok = n.isdigit() and state.forget_fact(int(n))
-        finally:
-            state.close()
-        approver.say("Forgotten." if ok else "That isn't in my memory.")
         return True
     if text.startswith("/"):
         approver.say(BOT_HELP)
@@ -192,6 +175,7 @@ def reminders_text(cfg: dict) -> str:
     if not waiting:
         return ("No reminders. Try: \"remind me tomorrow at 9 to call the bank\", "
                 "or a task: \"every morning at 7 tell me what came in since yesterday\".")
+    zone = owner_zone(cfg)
     lines = []
     for title, group in (("Your reminders:", [r for r in waiting if not r["request"]]),
                          ("Scheduled tasks:", [r for r in waiting if r["request"]])):
@@ -199,8 +183,9 @@ def reminders_text(cfg: dict) -> str:
             lines.append(title)
         for r in group:
             every = {"day": " (every day)", "week": " (every week)"}.get(r["every"] or "", "")
-            lines.append(f"• {r['due'].strftime('%d/%m %H:%M')}{every}: {r['text'][:200]}   "
-                         f"cancel: /cancel_{r['id']}")
+            due = r["due"].astimezone(zone) if zone else r["due"]  # always on the owner's clock
+            lines.append(f"• {due.strftime('%d/%m %H:%M')}{every}: {r['text'][:200]}")
+    lines.append('\nTo cancel one, just tell me ("cancel the reminder about ...").')
     return "\n".join(lines)
 
 
@@ -233,7 +218,8 @@ def memory_text(cfg: dict) -> str:
         state.close()
     if not facts:
         return "My memory is empty. Try: \"remember that my accountant is dana@example.com\"."
-    return "What I remember:\n" + "\n".join(f"• {f['text']}   forget: /forget_{f['id']}" for f in facts)
+    return ("What I remember:\n" + "\n".join(f"• {f['text']}" for f in facts)
+            + '\n\nTo change something, just tell me ("forget that ...", "remember that ... instead").')
 
 
 def deliver_reminders(cfg: dict, approver, now: datetime | None = None, run=None) -> int:

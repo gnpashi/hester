@@ -247,7 +247,7 @@ def test_bot_runs_only_the_owners_own_requests(cfg):
                 reader=ManifestReader(), drafter=LeakyDrafter())
     assert planned == ["answer dana"]
     assert "Send me a request" in api.said[0]  # /start got the help text
-    assert api.said[1].startswith("sent ")  # no "working on it" message: "typing..." instead
+    assert api.said[1].startswith("✉️ Sent to ")  # no "working on it" message: "typing..." instead
 
 
 def test_bot_reports_failures_instead_of_dying(cfg):
@@ -295,7 +295,7 @@ def test_bot_survives_a_telegram_timeout(cfg, monkeypatch, capsys):
     bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
                 plan_for=lambda t, c: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
     assert "timed out" in capsys.readouterr().err
-    assert "Hester" in api.said[0] and api.said[-1].startswith("sent ")
+    assert "Hester" in api.said[0] and api.said[-1].startswith("✉️ Sent to ")
 
 
 def test_a_crashed_run_leaves_its_error_in_the_log(cfg, capsys):
@@ -411,4 +411,4 @@ def test_the_bot_sets_its_command_menu_and_shows_typing(cfg):
     bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
                 plan_for=lambda t, c: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
     assert "setMyCommands" in Api.methods and "sendChatAction" in Api.methods
-    assert len(api.said) == 1 and api.said[0].startswith("sent ")
+    assert len(api.said) == 1 and api.said[0].startswith("✉️ Sent to ")

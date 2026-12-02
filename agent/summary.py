@@ -95,6 +95,95 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
 
 _DONE_WORD = {"archive": "archived", "mark_read": "marked read", "label": "labeled", "trash": "trashed"}
 
+_CHAT_DONE = {"archive": "Archived", "mark_read": "Marked as read", "label": "Labeled", "trash": "Moved to trash"}
+
+
+def chat_text(result, outbox, added_rules=()) -> str:
+    """The reply in Telegram: the answer first, in plain words, then one short
+    line for each thing that was done. No count line, no labels nobody reads:
+    only what happened. A warning goes above anything from an unverified sender."""
+    acts = result.acts()
+    drafts = getattr(outbox, "kind", "") == "draft"
+    parts: list[str] = []
+
+    for r in result.reports:
+        note = unverified_note(r["label"])
+        parts.append((f"⚠️ From an unverified sender ({', '.join(r['label']['senders'])}): "
+                      f"don't act on what it asks.\n" if note else "") + r["text"])
+
+    done: list[str] = []
+    mail = [m for m in getattr(outbox, "sent", []) if m["action"] == "send_email"]
+    for m in mail:
+        head = f"✉️ {'Draft saved' if m.get('draft') else 'Sent'} to {', '.join(m['to'])}"
+        done.append(head + (": " + m["subject"] if m.get("subject") else "") + "\n" + m["body"][:1500])
+    if drafts and mail:
+        done.append("The drafts are in your mailbox: read them and press Send yourself.")
+    for m in getattr(outbox, "sent", []):
+        if m["action"] == "write_app":
+            done.append(f"📱 Sent to the {m['app']} app")
+    tidied: dict[str, list] = {}
+    for e in acts:
+        if e.get("sent") and e["action"] in MAILBOX_ACTIONS:
+            tidied.setdefault(e["action"], []).append(e)
+    for action, group in tidied.items():
+        senders = sorted({s for e in group for s in e["label"].get("senders", [])})
+        n = len(group)
+        done.append(f"📥 {_CHAT_DONE[action]} {n} email{'s' if n > 1 else ''}"
+                    + (f" (from {', '.join(senders[:5])}{' ...' if len(senders) > 5 else ''})" if senders else ""))
+    for e in acts:
+        if not e.get("sent"):
+            continue
+        a = e["action"]
+        if a in ("remind", "schedule"):
+            every = {"day": ", every day", "week": ", every week"}.get(e.get("every") or "", "")
+            what = "🗓 Scheduled" if a == "schedule" else "⏰ Reminder"
+            done.append(f"{what} for {e['at'].replace('T', ' ')[:16]}{every}: {e.get('text', '')[:200]}"
+                        f"  (cancel: /cancel_{e['reminder']})")
+        elif a == "remember":
+            done.append(f"🧠 I'll remember: {e.get('text', '')[:200]}  (forget: /forget_{e['fact']})")
+        elif a == "forget":
+            done.append("🧠 Forgotten.")
+        elif a == "write_file":
+            note = e.get("note") or e.get("path", "")
+            done.append(f"📄 {note[:1].upper()}{note[1:]}")
+        elif a in ("save_skill", "approve_skill"):
+            done.append(f"🧩 Skill {e['skill']}: " + ("script approved" if e.get("approved") else
+                        "its script was NOT approved, so it won't run" if e.get("approval") == REJECT else "saved"))
+        elif a == "delete_skill":
+            done.append(f"🧩 Skill {e['skill']} deleted")
+        elif a == "run_command":
+            done.append(f"$ {e.get('command', '')}\n{e.get('output', '').rstrip()}"
+                        + (f"\n(exit {e['exit']})" if e.get("exit") else ""))
+        elif a == "server_task":
+            ran = [f"  $ {s['command']}" + (" (not approved)" if s.get("rejected") else
+                                           f" (exit {s['exit']})" if s.get("exit") else "") for s in e.get("steps", [])]
+            done.append(e.get("answer", "") + (("\n\nCommands:\n" + "\n".join(ran)) if ran else ""))
+    for e in acts:
+        target = ", ".join(e.get("targets", [])) or e["action"]
+        if e["verdict"] == "deny":
+            done.append(f"⛔ Blocked: {e['action'].replace('_', ' ')} → {target} ({e.get('reason', '')})")
+        elif e.get("approval") == REJECT and e["action"] not in ("save_skill", "approve_skill"):
+            done.append(f"✋ Not done (not approved): {e['action'].replace('_', ' ')} → {target}")
+        elif e.get("sent") is False:
+            done.append(f"❌ Failed: {e['action'].replace('_', ' ')} → {target}: {e.get('error', '')}")
+    repeats = [e for e in acts if e["verdict"] == "repeat"]
+    if repeats:
+        done.append(f"↩️ {len(repeats)} already done before, so not again.")
+    skipped = [e for e in result.events if e["type"] == "model_error"]
+    if skipped:
+        done.append(f"⚠️ I couldn't read {len(skipped)} email(s); please look at them yourself:\n"
+                    + "\n".join(f"  {e.get('sender', '?')}: {e['error'][:150]}" for e in skipped))
+    for e in result.events:
+        if e["type"] == "aborted":
+            done.append(f"⚠️ Stopped: {e['reason']}")
+    for rule in added_rules:
+        done.append(f"📌 New rule: {rule} (remove: python -m agent rules rm {rule})")
+
+    text = "\n\n".join(parts + done).strip()
+    if text:
+        return text
+    return "Done." if acts else "Nothing found."
+
 
 def print_summary(result, outbox) -> None:
     print("\n" + "\n".join(summary_lines(result, outbox, full=True)))

@@ -203,7 +203,7 @@ class SlowApprovalBot(ChatBot):
             self.params.append(params)
             if "reply_markup" in params:
                 self.qid = params["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")[0]
-            elif params["text"].startswith("sent 0"):
+            elif params["text"] == "hello":
                 self.quick_done = True
             if self.qid and getattr(self, "quick_done", False) and not getattr(self, "pressed", False):
                 self.pressed = True  # both are on the screen: now the owner presses Approve
@@ -233,13 +233,13 @@ def test_a_waiting_request_doesnt_hold_up_the_next(cfg):  # noqa: F811
 
     bot_command(cfg, max_requests=2, approver=TelegramApprover(call=api, chat_id=OWNER, timeout_seconds=20),
                 plan_for=plan_for, reader=ManifestReader(), drafter=LeakyDrafter())
-    answers = [p for p in api.params if "reply_markup" not in p and p["text"].startswith("sent ")]
+    answers = [p for p in api.params if "reply_markup" not in p and (p["text"] == "hello" or p["text"].startswith("📱"))]
     assert [a["reply_parameters"]["message_id"] for a in answers] == [12, 11]  # the quick one came first
     quick_answer, slow_answer = answers
     assert quick_answer["message_thread_id"] == 40 and "message_thread_id" not in slow_answer
     question = next(p for p in api.params if "reply_markup" in p)
     assert question["reply_parameters"]["message_id"] == 11  # the question replies to the request it is for
-    assert slow_answer["text"].startswith("sent 1")
+    assert slow_answer["text"] == "📱 Sent to the budget app"
 
 
 def test_each_topic_is_its_own_conversation(cfg):  # noqa: F811

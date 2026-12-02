@@ -61,7 +61,7 @@ def test_reply_to_the_second_one(cfg):  # noqa: F811
     # Exactly one reply, to the email that was second in the first answer.
     assert [eid for _, eid in second.refs] == [first.refs[1][1]]
     assert second.actions == {first.refs[1][1]: ["send_email"]}
-    assert api.said[-1].startswith("sent 1 ")
+    assert api.said[-1].startswith("✉️ Sent to ")
     # The second planning call saw the first request and the references.
     assert asked[0][1] == ""
     assert "Owner: what did dana write?" in asked[1][1] and f"e2: from {DANA}" in asked[1][1]
@@ -72,7 +72,7 @@ def test_the_planner_never_sees_what_an_email_says(cfg):  # noqa: F811
     api, _ = run_bot(cfg, ["what did dana write?"], [triage_plan(DANA)], conv)
     report = "\n".join(api.said)
     ctx = conv.context()
-    assert "report:" in report  # the owner got the summaries...
+    assert not any(line.startswith("report:") for line in report.splitlines())  # no label line
     summaries = [line for line in report.splitlines() if ": " in line and "@" not in line and len(line) > 20]
     assert summaries and not any(s.strip() in ctx for s in summaries)  # ...the planner did not
     assert "subject" not in ctx.lower()

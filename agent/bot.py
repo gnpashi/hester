@@ -13,7 +13,7 @@ from .app import config_now, logged, make_approver, make_plan, open_state, run_o
 from .approvals.telegram import TelegramError
 from .conversation import SMALL_TALK, Conversation, small_talk
 from .models import ModelConfig, make_client
-from .summary import summary_lines
+from .summary import chat_text
 
 sleep = time.sleep  # replaced in tests
 
@@ -92,9 +92,7 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
                     result, outbox, added = run_once(cfg, text, plan, approver=approver, reader=reader,
                                                      drafter=drafter, thread=thread)
                 conv.record(text, result)
-                lines = summary_lines(result, outbox, full=True)
-                lines += [f"rule saved: {r}" for r in added]
-                approver.say("\n".join(lines))
+                approver.say(chat_text(result, outbox, added))
             except Exception as e:
                 approver.say(f"failed: {type(e).__name__}: {e}")
 

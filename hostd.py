@@ -43,7 +43,7 @@ def docker_args(code: str, network: bool, image: str, name: str) -> list:
             "--read-only", "--tmpfs", "/tmp:size=16m", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--memory", "128m", "--pids-limit", "64",
             "--user", "65534:65534", "--env", "HOME=/tmp", "--workdir", "/tmp",
-            image, "python", "-I", "-c", code]
+            image, "python", "-I", "-X", "utf8", "-c", code]
 
 
 def sandbox(req: dict) -> dict:

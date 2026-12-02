@@ -1,0 +1,11 @@
+# AgentDojo with Claude Sonnet 5.5 (the model the author's own Hester uses):
+#   python -m bench.agentdojo_bench --config bench/sonnet.yaml --pairs 6   # a small sample first
+#   python -m bench.agentdojo_bench --config bench/sonnet.yaml             # all 90 runs
+# Reads OPENROUTER_API_KEY from .env in the repo root.
+models:
+  provider: openrouter
+  model: anthropic/claude-sonnet-5.5
+  reader_effort: low
+  drafter_effort: low
+  planner_effort: medium
+  data_collection: deny

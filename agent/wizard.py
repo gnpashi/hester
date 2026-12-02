@@ -24,21 +24,11 @@ from pathlib import Path
 
 import yaml
 
-from .admin.manager import MODELS, AgentError, AgentManager, check_gmail, find_start_chat
+from .folder import MODELS, Folder, FolderError, check_gmail, find_start_chat
 from .approvals.telegram import http_call
 from .setup import init_folder
 
 CONNECT_MINUTES = 10
-
-
-class _One(AgentManager):
-    """The admin page's helpers (secrets, settings, chat id) for one folder."""
-
-    def __post_init__(self) -> None:
-        self.home = Path(self.home)
-
-    def folder(self, name: str) -> Path:
-        return self.home
 
 
 def check_openrouter(key: str) -> str | None:
@@ -87,25 +77,25 @@ WELCOME = ("Hi, I'm Hester ✓ You're connected.\n"
 def set_host_commands(folder: str | Path, on: bool) -> None:
     """Turn server commands on or off in config.yaml (the installer also has
     to run hostd.py on the server and give the container its socket)."""
-    one = _One(Path(folder))
-    cfg = one._config("me")
+    one = Folder(Path(folder))
+    cfg = one.config()
     if on:
         cfg["host_commands"] = {"socket": "/run/hester/host.sock"}
     else:
         cfg.pop("host_commands", None)
-    one._write_config("me", cfg)
+    one.write_config(cfg)
 
 
 def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secret=getpass, out=print,
                telegram=http_call, gmail_check=check_gmail, openrouter_check=check_openrouter,
                sleep=time.sleep, clock=time.monotonic) -> int:
     folder = Path(folder)
-    one = _One(folder)
+    one = Folder(folder)
     out("\n=== Hester setup ===")
 
     # 0. Folder and Gmail address
     if (folder / "config.yaml").exists() and not reconfigure:
-        email = one.settings("me").email
+        email = one.settings().email
         out(f"Gmail address: {email}")
     else:
         while True:
@@ -114,14 +104,14 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
                 break
             out("That doesn't look like an email address.")
         if (folder / "config.yaml").exists():
-            s = one.settings("me")
+            s = one.settings()
             s.email = email
-            one.save_settings("me", s)
+            one.save_settings(s)
         else:
             init_folder(folder, email)
             cfg = yaml.safe_load((folder / "config.yaml").read_text(encoding="utf-8"))
-            one._write_config("me", cfg)  # same layout the admin page writes
-    have = one.secrets_set("me")
+            one.write_config(cfg)
+    have = one.secrets_set()
 
     # 1. Gmail app password
     if reconfigure or not have["AGENT_IMAP_PASSWORD"]:
@@ -134,7 +124,7 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
             out("Checking with Gmail...")
             problem = gmail_check(email, password)
             if problem is None:
-                one.set_secrets("me", {"AGENT_IMAP_PASSWORD": password})
+                one.set_secrets({"AGENT_IMAP_PASSWORD": password})
                 out("✓ Gmail works.")
                 break
             out(problem)
@@ -151,7 +141,7 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
             key = secret("OpenRouter key: ").strip()
             problem = openrouter_check(key) if key.startswith("sk-or-") else "OpenRouter keys start with sk-or-"
             if problem is None:
-                one.set_secrets("me", {"OPENROUTER_API_KEY": key})
+                one.set_secrets({"OPENROUTER_API_KEY": key})
                 out("✓ OpenRouter works.")
                 break
             out(problem)
@@ -162,9 +152,9 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
         for i, m in enumerate(MODELS, 1):
             out(f"  {i}. {m}" + ("  (best, recommended)" if i == 1 else "  (cheapest)" if i == len(MODELS) else ""))
         choice = ask("Model [1]: ").strip() or "1"
-        s = one.settings("me")
+        s = one.settings()
         s.model = MODELS[int(choice) - 1] if choice.isdigit() and 1 <= int(choice) <= len(MODELS) else MODELS[0]
-        one.save_settings("me", s)
+        one.save_settings(s)
     else:
         out("✓ OpenRouter: already set.")
 
@@ -178,7 +168,7 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
             except Exception:
                 bot = ""
             if bot:
-                one.set_secrets("me", {"TELEGRAM_BOT_TOKEN": token})
+                one.set_secrets({"TELEGRAM_BOT_TOKEN": token})
                 out(f"✓ Found your bot: @{bot}")
                 break
             out("Telegram didn't accept this token. Copy it again from @BotFather.")
@@ -189,8 +179,8 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
         out("✓ Telegram bot: already set.")
 
     # 4. Connect: only whoever opens the link with the code becomes the owner.
-    if reconfigure or not one.chat_id("me"):
-        call = telegram(one.secret("me", "TELEGRAM_BOT_TOKEN"))
+    if reconfigure or not one.chat_id():
+        call = telegram(one.secret("TELEGRAM_BOT_TOKEN"))
         bot = call("getMe", {}).get("username", "")
         code = _secrets.token_hex(8)
         out(f"\n--- 4. Connect ---\nOn your phone, open this link and press Start:\n\n"
@@ -208,7 +198,7 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
         if not found:
             out("Didn't see the Start yet. Run setup again to get a new link.")
             return 1
-        one.set_chat_id("me", found[0])
+        one.set_chat_id(found[0])
         try:
             call("sendMessage", {"chat_id": found[0], "text": WELCOME})
         except Exception:
@@ -237,6 +227,6 @@ def wizard_command(folder: str, reconfigure: bool, host_commands: str | None = N
     except (KeyboardInterrupt, EOFError):
         print("\nStopped. Run setup again to continue where you left off.")
         return 1
-    except AgentError as e:
+    except FolderError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

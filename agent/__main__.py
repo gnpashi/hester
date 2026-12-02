@@ -89,28 +89,11 @@ def main(argv: list[str] | None = None) -> int:
     wiz.add_argument("--reconfigure", action="store_true", help="ask everything again, even what's already set")
     wiz.add_argument("--host-commands", choices=["on", "off"],
                      help="only turn server commands on or off (needs hostd.py running on the server)")
-    adm = sub.add_parser("admin", help="the admin web page: create and run agents on a server")
-    adm.add_argument("action", choices=["serve", "join", "password"],
-                     help="serve: the admin page; join: only the public invite pages; password: set the admin password")
-    adm.add_argument("--home", default="hester-home", help="folder for the admin password and the agents")
-    adm.add_argument("--host", default="127.0.0.1", help="listen address (keep 127.0.0.1 unless behind HTTPS)")
-    adm.add_argument("--port", type=int, default=8080)
-    adm.add_argument("--https", action="store_true", help="served behind an HTTPS proxy: Secure cookies")
-    adm.add_argument("--public-url", default="", help="the HTTPS address invited people open, e.g. https://hester.example.com")
-    adm.add_argument("--join-host", default="127.0.0.1")
-    adm.add_argument("--join-port", type=int, default=8081,
-                     help="port of the invite pages (put HTTPS in front); 0 = run them separately with `admin join`")
-    adm.add_argument("--runner", choices=["process", "docker"], default="process",
-                     help="how bots run: a local process each, or a container each (DOCKER_HOST, HESTER_IMAGE, HESTER_VOLUME)")
-    adm.add_argument("--admin-name", default="", help="your name, shown to invited people")
-    adm.add_argument("--stdin", action="store_true", help="password: read it from standard input (for scripts)")
     args = parser.parse_args(argv)
 
     if args.cmd == "setup":
         from .wizard import wizard_command
         return wizard_command(args.home, args.reconfigure, args.host_commands)
-    if args.cmd == "admin":
-        return admin_command(args)
     if args.cmd == "init":
         return init_command(args.folder, args.email)
 
@@ -227,39 +210,6 @@ def telegram_command(cfg: dict, action: str) -> int:
         reason="this is a test question; nothing will be sent", preview="To: someone@example.com\n\nHello!",
     )
     print(f"answer: {approver.ask(sample)}")
-    return 0
-
-
-def admin_command(args) -> int:
-    from getpass import getpass
-
-    from .admin.web import serve, set_password
-
-    home = Path(args.home)
-    home.mkdir(parents=True, exist_ok=True)
-    if args.action == "password":
-        if args.stdin:
-            first = sys.stdin.readline().rstrip("\r\n")
-            second = first
-        else:
-            first = getpass("new admin password (12+ characters): ")
-            second = getpass("again: ")
-        if second != first:
-            print("error: the two passwords differ", file=sys.stderr)
-            return 2
-        try:
-            set_password(home, first)
-        except ValueError as e:
-            print(f"error: {e}", file=sys.stderr)
-            return 2
-        print(f"saved in {home / 'admin.json'}")
-        return 0
-    if args.action == "join":
-        from .admin.web import serve_join
-        serve_join(home, args.join_host, args.join_port, admin_name=args.admin_name)
-        return 0
-    serve(home, args.host, args.port, https=args.https, public_url=args.public_url,
-          join_host=args.join_host, join_port=args.join_port, admin_name=args.admin_name, runner=args.runner)
     return 0
 
 

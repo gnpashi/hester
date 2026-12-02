@@ -287,7 +287,7 @@ On a fresh Linux VPS (Ubuntu/Debian):
 curl -fsSL https://raw.githubusercontent.com/gnpashi/hester/main/install.sh | bash
 ```
 
-Choose **1. Just me**. A wizard in the terminal walks you through it, and
+A wizard in the terminal walks you through it, and
 checks each answer before saving it:
 
 1. your Gmail address and an **app password** (with the links; a real login
@@ -336,53 +336,12 @@ Why an email can never do this:
 
 Hester's container itself still sees only its own folder.
 
-## A server for several people (self-hosted)
+## Several people
 
-The same install command; choose **2. A server for several people**
-(needs Docker 26+). It asks for the address for invite links (optional), your name and an admin
-password, then starts everything. Running it again updates Hester and keeps
-all agents, keys and memory. By hand: see the top of `docker-compose.yml`.
-
-The admin page is private: `ssh -L 8080:127.0.0.1:8080 you@server`, then open
-http://localhost:8080.
-
-**What runs, and why it's split this way:**
-
-- **`hester-admin`**, the admin page. You create agents there (Gmail address,
-  model and limits, OpenRouter key, Telegram bot token), start and stop them,
-  edit rules and see crashes. It starts **one container per agent** through
-  `docker-proxy`. Never public.
-- **One container per agent** (`hester-agent-<name>`): it sees only its own
-  folder, runs as a regular user with no capabilities and a read-only root,
-  has 256 MB / half a CPU / 128 processes, and sits on an egress-only network
-  where agents can't reach each other. No secrets in its environment.
-- **`hester-join`**, the invite pages, the only public part (HTTPS by Caddy
-  when you give an address). It has **no Docker access**: it only saves the
-  person's Gmail app password and Telegram chat, and the admin side starts
-  their container.
-
-**Adding a person:** create the agent → **Create invite link** → send it.
-The link opens a step-by-step guide: they create a Gmail app password (checked
-against Gmail before it's saved), agree to where their mail goes, open their
-bot from the page and press Start. Their Hester starts by itself. The link
-is valid 7 days, stored only as a hash, and dies once setup is done. Only
-whoever opened the bot through that link can become its owner.
-
-**Good to know:**
-- The admin password is set on the command line only, stored as a scrypt
-  hash; 5 wrong passwords lock that address for 15 minutes.
-- Keys are never shown again after they're saved.
-- The admin page shows crashes and logs, not what people asked or got.
-- Each person needs their **own Telegram bot** (from @BotFather).
-- Their mail passes through your server and on to OpenRouter. The invite page
-  tells them so and asks them to agree.
-- Whoever controls `hester-admin` can create containers, which on Docker means
-  control of the server. That's why it's never public.
-
-Without Docker (development): `python -m agent admin password --home ./hester-home`,
-then `python -m agent admin serve --home ./hester-home` (each bot is a local
-process). A single folder also still works by itself:
-`python -m agent init ./dana --email dana@gmail.com`.
+Hester is one person's assistant: one install, one mailbox, one owner. A
+server that hosts agents for several people (an admin page, invite links,
+a container per person) lives on the `multi-user` branch, outside this
+release.
 
 ## Approvals on Telegram
 

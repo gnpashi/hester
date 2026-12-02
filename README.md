@@ -137,6 +137,39 @@ forecast for a city from api.open-meteo.com", or "make a skill
 'morning-routine': what came in since yesterday and my reminders for today".
 Then just ask ("what's the weather in Haifa?") and the planner uses it.
 
+**Built in** (in `agent/builtin_skills/`, ready to use, no approval needed
+since they come with the code you installed):
+
+| Skill | What | Reaches |
+|---|---|---|
+| `mail-search` | find mail anywhere (old, archived, sent) and answer from it | nothing |
+| `attachments` | find files people sent, by sender, type or topic | nothing |
+| `receipts` | invoices and receipts into `receipts.json`, with totals | nothing |
+| `reply-drafts` | draft replies to new mail that needs an answer | nothing |
+| `inbox-cleanup` | archive old promotions and newsletters (never deletes) | nothing |
+| `sent-followups` | what you sent that may still wait for an answer | nothing |
+| `person-summary` | what's going on with one person, both ways | nothing |
+| `skill-creator` | how to make a good new skill when you ask for one | nothing |
+| `calculator` | exact arithmetic: "15% of 340" | nothing |
+| `dates` | days between dates, a date plus N days, weekdays | nothing |
+| `weather` | now and up to 7 days, any city (Hebrew or English) | Open-Meteo |
+| `wikipedia` | a short summary of a topic, Hebrew or English | Wikipedia |
+| `exchange-rates` | "100 dollars in shekels" (ECB daily rates) | Frankfurter |
+| `shabbat-times` | candle lighting, havdalah, parasha, holidays | Open-Meteo, Hebcal |
+| `site-check` | ping a site: up or down, status, response time (public sites only) | the site you name |
+| `morning-routine` | instructions only: new mail since last evening, what needs a reply | nothing |
+
+The mail skills are instructions only: they use the same steps as any
+request (search, read, draft, archive), under the same rules and approvals.
+They work because fetch can search the whole mailbox with Gmail's own
+syntax (`from:dana has:attachment older_than:1y`) and read sent mail and
+all mail, not only the last two days of the inbox.
+
+None of them needs a key. What you ask them (a city, a topic) goes to that
+service; their answers count as untrusted web data. Turn them all off with
+`skills: {builtin: false}` in the config. Your own skills can't take their
+names.
+
 Each skill is a folder `skills/<name>/` with `SKILL.md` (a description, what
 the script may reach, then the instructions) and an optional `script.py`
 that reads JSON on stdin and prints its answer. You can write them by hand
@@ -159,7 +192,13 @@ What keeps a script safe:
 - **The network is an action.** A script that declares hosts (`network:
   [api.open-meteo.com]`) sends its input there, so the rules decide, like for
   an email: asked by default when the input came from your mail, with
-  "approve always" making a rule for that host.
+  "approve always" making a rule for that host. A script that must reach
+  whatever site you name (like a ping) declares `network: ["*"]` ("ANY
+  website" in the approval); then anything from your mail sent through it
+  is always asked about.
+- **No silent changes.** The agent changes a skill only when you ask. A
+  changed script, or new permissions, need your approval again, and the
+  question says what changed.
 - **A sandbox.** `skills.sandbox` in the config:
   - `docker`: a throwaway container per run, no network unless declared,
     read-only, no capabilities, 128 MB, user nobody.

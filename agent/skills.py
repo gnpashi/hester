@@ -34,6 +34,10 @@ Where the safety comes from (SPEC decision 52):
     the hosts it declared, and the router decides on it like on an email.
   * It runs in a sandbox (agent/sandbox.py): no secrets in its environment,
     a time limit, and, with Docker, no network unless declared.
+
+Built-in skills (agent/builtin_skills/) ship with Hester: they are part of
+the code the owner installed, so they count as approved, and their names are
+taken. `skills: {builtin: false}` in the config turns them off.
 """
 
 from __future__ import annotations
@@ -43,11 +47,12 @@ import json
 import re
 import shutil
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
 
+BUILTIN = Path(__file__).parent / "builtin_skills"
 SKILL_FILE = "SKILL.md"
 SCRIPT_FILE = "script.py"
 APPROVED = ".approved.json"
@@ -57,10 +62,12 @@ MAX_DESCRIPTION = 200
 MAX_INSTRUCTIONS = 4000
 MAX_SCRIPT = 50_000
 MAX_HOSTS = 10
+ANY_HOST = "*"  # network: ["*"] = any website (e.g. checking a site the owner names)
+_NETWORK_CODE = re.compile(r"\b(urllib|http\.client|socket|requests|ftplib|smtplib)\b")
 MAX_TIMEOUT = 120
 DEFAULT_TIMEOUT = 30
 MAX_SKILLS = 50
-MAX_CONTEXT = 12_000  # all skills' instructions the planner reads; past it, descriptions only
+MAX_CONTEXT = 20_000  # all skills' instructions the planner reads; past it, descriptions only
 _lock = threading.Lock()
 
 
@@ -84,6 +91,8 @@ def check_hosts(hosts) -> tuple[str, ...]:
     out = []
     for h in hosts:
         h = str(h).strip().lower()
+        if h == ANY_HOST:
+            return (ANY_HOST,)  # any website: the owner names it in each request
         if not HOST.fullmatch(h):
             raise SkillError(f"bad host name: {h!r} (a name like api.example.com, no http://, no paths)")
         out.append(h)
@@ -98,6 +107,7 @@ class Skill:
     network: tuple[str, ...] = ()
     timeout: int = DEFAULT_TIMEOUT
     script: str | None = None
+    builtin: bool = False  # ships with Hester (not part of what an approval covers)
 
     def digest(self) -> str:
         """What an approval covers: the code and everything it may do."""
@@ -105,11 +115,24 @@ class Skill:
                           sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
-    def review_text(self) -> str:
+    def reach(self) -> str:
+        if not self.network:
+            return "nothing (no network)"
+        return "ANY website" if self.network == (ANY_HOST,) else ", ".join(self.network)
+
+    def review_text(self, replacing: "Skill | None" = None) -> str:
         """What the owner reads before approving the script."""
-        reach = ", ".join(self.network) if self.network else "nothing (no network)"
-        return (f"Skill: {self.name}\n{self.description}\n\n"
-                f"It may reach: {reach}\nTime limit: {self.timeout} s\n\n"
+        head = f"Skill: {self.name}\n{self.description}\n\n"
+        if replacing is not None:
+            changed = [w for w, a, b in (("the code", replacing.script, self.script),
+                                         ("what it may reach", replacing.network, self.network),
+                                         ("the time limit", replacing.timeout, self.timeout)) if a != b]
+            head = (f"⚠️ This CHANGES the existing skill {self.name}: {', '.join(changed) or 'nothing'}"
+                    f" (it could reach: {replacing.reach()}).\n\n") + head
+        warn = ""
+        if not self.network and self.script and _NETWORK_CODE.search(self.script):
+            warn = "⚠️ The code uses the network but declares none, so the sandbox will block it.\n"
+        return (head + f"It may reach: {self.reach()}\n{warn}Time limit: {self.timeout} s\n\n"
                 f"script.py:\n{self.script}")
 
 
@@ -151,29 +174,43 @@ def make_skill(name: str, description: str, instructions: str = "", script: str 
     return Skill(name, description, instructions, check_hosts(network), timeout, script)
 
 
+def _names_in(root: Path | None) -> list[str]:
+    if root is None or not root.is_dir():
+        return []
+    return sorted(p.name for p in root.iterdir()
+                  if p.is_dir() and NAME.fullmatch(p.name) and (p / SKILL_FILE).is_file())
+
+
 class Skills:
-    def __init__(self, root: str | Path) -> None:
+    def __init__(self, root: str | Path, builtin: str | Path | None = BUILTIN) -> None:
         self.root = Path(root)
+        self.builtin = Path(builtin) if builtin is not None else None
 
     # ------------------------------------------------------------ reading
 
+    def is_builtin(self, name: str) -> bool:
+        return name in _names_in(self.builtin)
+
+    def own_names(self) -> list[str]:
+        """The owner's skills (not the built-in ones)."""
+        return [n for n in _names_in(self.root) if not self.is_builtin(n)]
+
     def names(self) -> list[str]:
-        if not self.root.is_dir():
-            return []
-        return sorted(p.name for p in self.root.iterdir()
-                      if p.is_dir() and NAME.fullmatch(p.name) and (p / SKILL_FILE).is_file())
+        return sorted(set(_names_in(self.builtin)) | set(self.own_names()))
 
     def load(self, name: str) -> Skill:
-        folder = self.root / check_name(name)
+        builtin = self.is_builtin(check_name(name))
+        folder = (self.builtin if builtin else self.root) / name
         if not (folder / SKILL_FILE).is_file():
             raise SkillError(f"there is no skill {name!r}")
         meta, body = _front_matter((folder / SKILL_FILE).read_text(encoding="utf-8"))
         if meta.get("name", name) != name:
             raise SkillError(f"skills/{name}/SKILL.md says its name is {meta.get('name')!r}")
         script = folder / SCRIPT_FILE
-        return make_skill(name, meta.get("description", ""), body,
-                          script.read_text(encoding="utf-8") if script.is_file() else None,
-                          meta.get("network"), meta.get("timeout"))
+        skill = make_skill(name, meta.get("description", ""), body,
+                           script.read_text(encoding="utf-8") if script.is_file() else None,
+                           meta.get("network"), meta.get("timeout"))
+        return replace(skill, builtin=True) if builtin else skill
 
     def all(self) -> tuple[list[Skill], list[str]]:
         """The skills that load, and an error line for each one that doesn't."""
@@ -193,7 +230,11 @@ class Skills:
             return {}
 
     def approved(self, skill: Skill) -> bool:
-        return skill.script is not None and self._approved().get(skill.name) == skill.digest()
+        if skill.script is None:
+            return False
+        if skill.builtin:
+            return True  # part of the installed code
+        return self._approved().get(skill.name) == skill.digest()
 
     # ------------------------------------------------------------ writing
 
@@ -201,6 +242,8 @@ class Skills:
         """The owner read this exact script and these permissions and said yes."""
         if skill.script is None:
             raise SkillError(f"{skill.name} has no script to approve")
+        if skill.builtin:
+            return
         with _lock:
             data = self._approved()
             data[skill.name] = skill.digest()
@@ -210,8 +253,10 @@ class Skills:
     def save(self, skill: Skill) -> None:
         """Write (or replace) a skill. Its approval goes away unless the script
         and permissions are exactly what was approved."""
+        if self.is_builtin(skill.name):
+            raise SkillError(f"{skill.name} is a built-in skill: choose another name")
         with _lock:
-            if skill.name not in self.names() and len(self.names()) >= MAX_SKILLS:
+            if skill.name not in self.own_names() and len(self.own_names()) >= MAX_SKILLS:
                 raise SkillError(f"there are already {MAX_SKILLS} skills")
             folder = self.root / skill.name
             folder.mkdir(parents=True, exist_ok=True)
@@ -229,7 +274,9 @@ class Skills:
                 script.unlink()
 
     def remove(self, name: str) -> bool:
-        folder = self.root / check_name(name)
+        if self.is_builtin(check_name(name)):
+            raise SkillError(f"{name} is built in (turn built-in skills off with skills: {{builtin: false}})")
+        folder = self.root / name
         if not folder.is_dir():
             return False
         with _lock:
@@ -247,11 +294,13 @@ class Skills:
         if not good:
             return ""
         blocks, used = [], 0
-        for s in good:
-            if s.script is None:
+        for s in sorted(good, key=lambda s: s.builtin):  # the owner's own first: never cut for a built-in one
+            if s.builtin:
+                how = "built in" + (f", reaches {s.reach()}" if s.network else "")
+            elif s.script is None:
                 how = "no script: instructions only"
             elif self.approved(s):
-                how = "script: approved" + (f", reaches {', '.join(s.network)}" if s.network else ", no network")
+                how = "script: approved" + (f", reaches {s.reach()}" if s.network else ", no network")
             else:
                 how = "script: NOT approved yet (it can't run; the owner can approve it)"
             block = f"[{s.name}] {s.description} ({how})"

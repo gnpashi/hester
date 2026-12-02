@@ -49,7 +49,7 @@ def docker_args(code: str, network: bool, image: str = IMAGE, name: str = "") ->
             "--read-only", "--tmpfs", "/tmp:size=16m", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--memory", "128m", "--pids-limit", "64",
             "--user", "65534:65534", "--env", "HOME=/tmp", "--workdir", "/tmp",
-            image, "python", "-I", "-c", code]
+            image, "python", "-I", "-X", "utf8", "-c", code]
 
 
 @dataclass
@@ -66,7 +66,7 @@ class SubprocessSandbox:
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(code)
             try:
-                p = subprocess.run([self.python, "-I", path], input=stdin, capture_output=True, text=True,
+                p = subprocess.run([self.python, "-I", "-X", "utf8", path], input=stdin, capture_output=True, text=True,
                                    encoding="utf-8", errors="replace", timeout=timeout, cwd=tmp, env=env)
             except subprocess.TimeoutExpired:
                 return Result(124, "", f"stopped after {timeout} seconds")

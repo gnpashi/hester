@@ -15,7 +15,7 @@ from .approvals.telegram import TelegramApprover, http_call, token_from_env
 from .categories import load_categories
 from .connectors.drafts import DraftsConfig, DraftsOutbox
 from .connectors.eml import load_folder
-from .connectors.imap import ImapConfig, fetch_items
+from .connectors.imap import ImapConfig, fetch_items, search_items
 from .connectors.mailbox import ImapMailbox, MailboxConfig
 from .connectors.smtp import SmtpConfig, SmtpOutbox
 from .files import Files
@@ -121,6 +121,10 @@ def build(cfg: dict, *, interactive: bool, seen_ids: set[str] | None = None, fet
         items, read = [], set()
     elif src.get("type") == "imap":
         items, read = fetch_items(ImapConfig(**{k: v for k, v in src.items() if k != "type"}), categories, now=now)
+    searcher = None
+    if src.get("type") == "imap":  # search: the whole mailbox, sent mail, all mail (on demand)
+        imap_cfg = ImapConfig(**{k: v for k, v in src.items() if k != "type"})
+        searcher = lambda **q: search_items(imap_cfg, categories, **q)  # noqa: E731
     elif src.get("type") == "eml":
         items = load_folder(base / src["path"], authserv_id=src["authserv_id"], categories=categories)
         read = set()
@@ -137,7 +141,8 @@ def build(cfg: dict, *, interactive: bool, seen_ids: set[str] | None = None, fet
         raise SystemExit("config: outbox.type must be 'record', 'drafts' or 'smtp'")
 
     model_cfg = ModelConfig(**cfg.get("models", {}))
-    return policy, MemoryStore(items, read_ids=read, seen_ids=seen_ids or set()), outbox, model_cfg, now
+    store = MemoryStore(items, read_ids=read, seen_ids=seen_ids or set(), searcher=searcher)
+    return policy, store, outbox, model_cfg, now
 
 
 def make_mailbox(cfg: dict):
@@ -179,8 +184,9 @@ def files_for(cfg: dict) -> Files:
 
 def skills_for(cfg: dict):
     """The owner's skills (instructions, and scripts they approved)."""
-    from .skills import Skills
-    return Skills(cfg["_base"] / (cfg.get("skills") or {}).get("folder", "skills"))
+    from .skills import BUILTIN, Skills
+    conf = cfg.get("skills") or {}
+    return Skills(cfg["_base"] / conf.get("folder", "skills"), BUILTIN if conf.get("builtin", True) else None)
 
 
 def planner_context(cfg: dict, conversation=None) -> str:

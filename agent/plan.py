@@ -15,7 +15,7 @@ from typing import Any
 from .files import FileError, check_path
 from .skills import SkillError, check_name
 from .schemas import DRAFT_KINDS, MAX_QUESTION_CHARS, SCHEMAS
-from .store import QUERY_KEYS
+from .store import FOLDERS, MAX_SEARCH, QUERY_KEYS
 
 
 class PlanError(ValueError):
@@ -162,6 +162,12 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
             ids = body.get("ids")
             if ids is not None and (not isinstance(ids, list) or not all(isinstance(i, str) for i in ids)):
                 raise PlanError("fetch ids must be a list of email ids")
+            search = body.get("search")
+            if search is not None and (not isinstance(search, str) or not search.strip()
+                                       or len(search) > MAX_SEARCH):
+                raise PlanError(f'fetch "search" is Gmail search text up to {MAX_SEARCH} characters')
+            if body.get("folder", "inbox") not in FOLDERS:
+                raise PlanError(f'fetch "folder" is one of {list(FOLDERS)}')
         elif kind == "skill":
             if not isinstance(body, dict) or set(body) - {"name", "input"} or _lit_str(body, "name") is None:
                 raise PlanError('skill takes a fixed name and an optional input: '

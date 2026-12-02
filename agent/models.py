@@ -243,6 +243,13 @@ A plan is {"steps": [...]}. Step kinds:
       "refs" (a list like ["e2"]: emails named under "Earlier in this
       conversation"; only when that section is there, and alone, without
       other filters).
+      Without "search" or "folder" it reads only the inbox of the last
+      couple of days. To find older mail or mail by its content, use
+      "search": Gmail search text, e.g. "from:dana@acme.com has:attachment",
+      "subject:invoice newer_than:30d", "חשבונית OR קבלה older_than:1y",
+      "is:unread category:promotions", "filename:pdf from:visa".
+      "folder": "inbox" (default), "sent" (what the owner sent) or "all"
+      (everything, archived too). With search, set "limit" (default 50).
       Result: a list of emails.
   {"for_each": "<list>", "as": "<name>", "do": [steps]}
   {"id": "<name>", "extract": {"from": "<email>", "schema": "triage_v1"}}
@@ -332,12 +339,17 @@ A plan is {"steps": [...]}. Step kinds:
   {"act": {"save_skill": {"name": {"lit": "<name>"}, "description": {"lit": "<when to use it>"},
            "instructions": {"lit": "<how>"}, "script": {"lit": "<python>"}, "network": {"lit": ["<host>"]}}}}
       Creates or changes a skill when the owner asks ("make a skill that
-      ..."). name: lowercase-with-dashes. instructions: how and when to use
+      ..."). Follow the skill-creator skill. name: lowercase-with-dashes. instructions: how and when to use
       it, the input it takes. script is optional: Python 3 standard library
       only, reads one JSON value from stdin, prints the answer to stdout
-      (JSON preferred), no files, no secrets. network: the exact host names
-      the script calls (omit for none). Everything here is a constant: the
-      owner reads and approves the script before it can run.
+      (JSON preferred), no files, no secrets. The input carries what
+      changes from request to request (a city, a site), never the code.
+      network: the exact host names the script calls; ["*"] only when it
+      must reach any site the owner names (like a ping); omit for none.
+      A script without network can't reach the internet at all. Before
+      making one, check that no skill above already does it. Everything
+      here is a constant: the owner reads and approves the script before
+      it can run.
   {"act": {"approve_skill": {"name": {"lit": "<name>"}}}}
       Shows the owner a skill's script to read and approve.
   {"act": {"delete_skill": {"name": {"lit": "<name>"}}}}
@@ -376,6 +388,10 @@ Guidelines:
 - Follow what the owner's memory says (shown above the request) unless the
   request says otherwise.
 - When a skill fits the request, follow its instructions and use its script.
+- Use save_skill only when the owner asks to create or change a skill.
+  Never to carry out a request: don't rewrite a skill to fit a new input
+  or to fix it. If a skill can't do what was asked, or isn't approved,
+  report that and let the owner decide.
 - Put the result in "plan_json" as a JSON string."""
 
 

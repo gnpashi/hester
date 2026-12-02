@@ -1,7 +1,9 @@
 """Skills: the owner's instructions, and scripts that run only once approved."""
 
+import json
 import os
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -113,7 +115,7 @@ def test_skills_only_from_the_owners_words(tmp_path):
     result, approver = run(plan, tmp_path, ScriptedApprover(ONCE))
     (e,) = result.acts()
     assert e["verdict"] == "deny" and "owner's own words" in e["reason"] and approver.requests == []
-    assert Skills(tmp_path / "skills").names() == []
+    assert Skills(tmp_path / "skills").own_names() == []
 
 
 @pytest.mark.parametrize("bad", [dict(name="Bad Name"), dict(network=["http://x.com/a"]), dict(timeout=999)])
@@ -126,7 +128,7 @@ def test_bad_skills_are_refused(bad):
 def test_delete_a_skill(tmp_path):
     run({"steps": [save()]}, tmp_path, ScriptedApprover(ONCE))
     result, _ = run({"steps": [{"act": {"delete_skill": {"name": {"lit": "double"}}}}]}, tmp_path)
-    assert result.acts()[0]["sent"] and Skills(tmp_path / "skills").names() == []
+    assert result.acts()[0]["sent"] and Skills(tmp_path / "skills").own_names() == []
 
 
 # ------------------------------------------------------------ labels and routing
@@ -234,3 +236,103 @@ def test_the_console_shows_all_of_a_script(tmp_path, monkeypatch, capsys):
     assert "# line 399" in capsys.readouterr().out
     skills = Skills(tmp_path / "skills")
     assert skills.approved(skills.load("double"))
+
+
+# ------------------------------------------------------------ built-in skills
+
+BUILTIN = ["attachments", "calculator", "dates", "exchange-rates", "inbox-cleanup", "mail-search", "morning-routine",
+           "person-summary", "receipts", "reply-drafts", "sent-followups", "shabbat-times", "site-check",
+           "skill-creator", "weather", "wikipedia"]
+
+
+def test_built_in_skills_load_and_are_approved(tmp_path):
+    skills = Skills(tmp_path / "skills")
+    good, bad = skills.all()
+    assert bad == [] and [s.name for s in good] == BUILTIN
+    for s in good:
+        assert s.builtin and (s.script is None or skills.approved(s))
+        if s.script:
+            compile(s.script, s.name, "exec")
+    assert "[weather]" in skills.context() and "built in, reaches geocoding-api.open-meteo.com" in skills.context()
+
+
+def test_built_in_skills_can_be_turned_off(cfg):  # noqa: F811
+    from agent.app import skills_for
+    assert "weather" in skills_for(cfg).names()
+    cfg["skills"] = {"builtin": False}
+    assert skills_for(cfg).names() == []
+
+
+def test_a_built_in_skill_cant_be_replaced_or_removed(tmp_path):
+    result, approver = run({"steps": [save(name="weather")]}, tmp_path, ScriptedApprover(ONCE))
+    assert result.acts()[0]["verdict"] == "deny" and "built-in" in result.acts()[0]["reason"]
+    assert approver.requests == []
+    with pytest.raises(SkillError):
+        Skills(tmp_path / "skills").remove("weather")
+
+
+@pytest.mark.parametrize("name, given, expected", [
+    ("calculator", {"expr": "340 * 15 / 100"}, {"result": 51}),
+    ("calculator", {"expr": "1,280 / 4"}, {"result": 320}),
+    ("dates", {"from": "2026-12-02", "to": "2027-03-15"}, {"days": 103}),
+    ("dates", {"date": "2026-12-02", "add_days": 45}, {"date": "2027-01-16", "weekday": "Saturday"}),
+])
+def test_local_built_in_skills(tmp_path, name, given, expected):
+    result, _ = run({"steps": [use(name, {"lit": given}), {"report": ["out"]}]}, tmp_path)
+    (r,) = result.reports
+    for k, v in expected.items():
+        assert f'"{k}": {json.dumps(v)}' in r["text"] or f"{k}: {v}" in r["text"] or str(v) in r["text"]
+    assert r["label"]["sources"] == []  # no network: the owner's own numbers stay the owner's
+
+
+def test_the_calculator_runs_no_code(tmp_path):
+    result, _ = run({"steps": [use("calculator", {"lit": {"expr": "__import__('os').system('x')"}})]}, tmp_path)
+    assert "can't calculate" in [e for e in result.events if e["type"] == "aborted"][0]["reason"]
+
+
+def test_hebrew_goes_through_the_sandbox():
+    r = SubprocessSandbox().run("import json,sys\nprint(json.dumps(json.load(sys.stdin), ensure_ascii=False))\n",
+                                '{"city": "חיפה"}', network=False, timeout=20)
+    assert r.exit == 0 and "חיפה" in r.stdout
+
+
+# ------------------------------------------------------------ any website (a ping)
+
+
+def test_any_website_is_one_declaration():
+    s = make_skill("ping", "ping a site", script=ECHO, network=["*", "a.com"])
+    assert s.network == ("*",) and "It may reach: ANY website" in s.review_text()
+
+
+def test_the_review_warns_when_code_uses_the_network_without_declaring_it():
+    s = make_skill("ping", "ping a site", script="import urllib.request\n")
+    assert "uses the network but declares none" in s.review_text()
+    assert "declares none" not in make_skill("ping", "p", script="import urllib.request\n", network=["*"]).review_text()
+
+
+def test_changing_a_skill_says_so(tmp_path):
+    run({"steps": [save(script=ECHO)]}, tmp_path, ScriptedApprover(ONCE))
+    _, approver = run({"steps": [save(script=ECHO, network=["*"])]}, tmp_path, ScriptedApprover(REJECT))
+    (q,) = approver.requests
+    assert "CHANGES the existing skill double: what it may reach (it could reach: nothing" in q.preview
+    skills = Skills(tmp_path / "skills")
+    assert not skills.approved(skills.load("double"))  # the new permissions were not approved
+
+
+def test_any_website_with_email_data_is_asked(tmp_path):
+    run({"steps": [save(script=ECHO, network=["*"])]}, tmp_path, ScriptedApprover(ONCE))
+    plan = {"steps": [*EMAIL_LOOP, {"for_each": "mails", "as": "m", "do": [use(value="m.subject")]}]}
+    sandbox = FakeSandbox()
+    _, approver = run(plan, tmp_path, ScriptedApprover(REJECT), sandbox)
+    (q,) = approver.requests
+    assert q.targets == ("*",) and "sends this to ANY website" in q.preview and sandbox.runs == []
+    _, approver = run({"steps": [use(value={"lit": {"url": "example.com"}})]}, tmp_path, sandbox=sandbox)
+    assert approver.requests == [] and sandbox.runs[0]["network"]  # the owner's own site: just runs
+
+
+def test_site_check_refuses_private_addresses():
+    s = Skills(Path("unused")).load("site-check")
+    r = SubprocessSandbox().run(s.script, json.dumps({"url": ["localhost:8080", "127.0.0.1", "169.254.169.254"]}),
+                                network=True, timeout=40)
+    results = json.loads(r.stdout)["results"]
+    assert r.exit == 0 and all(not x["up"] and "private address" in x["error"] for x in results)

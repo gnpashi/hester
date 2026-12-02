@@ -114,7 +114,7 @@ class OwnerActions:
             if asking:
                 request = ApprovalRequest("run_skill", tuple(d.target for d in asking), label,
                                           "; ".join(d.reason for d in asking),
-                                          f"Skill {name} sends this to {', '.join(skill.network)}:\n\n{stdin}")
+                                          f"Skill {name} sends this to {skill.reach()}:\n\n{stdin}")
                 approval = self.approver.ask(request)
                 if approval == ALWAYS:
                     for d in asking:
@@ -169,10 +169,11 @@ class OwnerActions:
                     return plain(operands[k]) if k in operands else None
                 skill = make_skill(name, lit("description"), lit("instructions") or "", lit("script"),
                                    lit("network"), lit("timeout"))
-                was_approved = False
-                if skill.script is not None and name in self.skills.names():
+                was_approved, replacing = False, None
+                if name in self.skills.own_names():
                     try:
-                        was_approved = self.skills.approved(skill)  # same code and permissions as approved
+                        replacing = self.skills.load(name)
+                        was_approved = skill.script is not None and self.skills.approved(skill)  # same as approved
                     except (SkillError, OSError):
                         pass
                 self.skills.save(skill)
@@ -181,7 +182,7 @@ class OwnerActions:
                                          "approved": was_approved})
                     return
             else:
-                skill = self.skills.load(name)
+                skill, replacing = self.skills.load(name), None
                 if skill.script is None:
                     raise ValueError(f"skill {name} has no script to approve")
                 if self.skills.approved(skill):
@@ -193,7 +194,7 @@ class OwnerActions:
         # The script is saved; it runs only once the owner approves this exact code.
         answer = self.approver.ask(ApprovalRequest(
             "approve_script", (name,), label, "a script runs only after you read and approve it",
-            skill.review_text()))
+            skill.review_text(replacing if replacing is not None and replacing.script is not None else None)))
         if answer in (ONCE, ALWAYS):
             self.skills.approve(skill)
         self._events.append({**event, "verdict": ASK, "approval": ONCE if answer in (ONCE, ALWAYS) else REJECT,

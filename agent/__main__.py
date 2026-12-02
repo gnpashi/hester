@@ -285,7 +285,7 @@ def skills_command(cfg: dict, action: str, name: str, ask=input) -> int:
     if action == "list":
         good, bad = skills.all()
         for s in good:
-            status = ("instructions only" if s.script is None else
+            status = ("built in" if s.builtin else "instructions only" if s.script is None else
                       "approved" if skills.approved(s) else "NOT approved")
             print(f"{s.name:20} {status:14} {s.description}")
         for b in bad:
@@ -296,7 +296,10 @@ def skills_command(cfg: dict, action: str, name: str, ask=input) -> int:
     if not name:
         raise SystemExit(f"skills {action} needs a skill name")
     if action == "rm":
-        print("removed" if skills.remove(name) else f"there is no skill {name}")
+        try:
+            print("removed" if skills.remove(name) else f"there is no skill {name}")
+        except ValueError as e:  # a built-in skill
+            raise SystemExit(str(e)) from None
         return 0
     skill = skills.load(name)
     if skill.script is None:

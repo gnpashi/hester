@@ -47,8 +47,51 @@ pip install pyyaml pytest
 copy .env.example .env          # then put your OpenRouter key in .env
 ```
 
-Models run through [OpenRouter](https://openrouter.ai). Keys live only in
-`.env` (git-ignored) or your environment, never in config files.
+Models run through [OpenRouter](https://openrouter.ai) by default, or
+directly through Anthropic, OpenAI, or a local model (see **Models**). Keys
+live only in `.env` (git-ignored) or your environment, never in config files.
+
+## Mail providers
+
+| Provider | Setup | Notes |
+|---|---|---|
+| Gmail, Google Workspace | app password | real Gmail labels; Gmail search syntax |
+| Fastmail | app password | |
+| iCloud Mail | app-specific password | |
+| Yahoo Mail | app password | |
+| Any other IMAP server | app or mail password, and the server name | plain-text search instead of Gmail's |
+| Outlook, Hotmail, Microsoft 365 | not yet | Microsoft requires OAuth for IMAP |
+
+The wizard recognizes the provider from your address (or asks), checks the
+password with a real login, and finds the server that checks senders (the
+`Authentication-Results` header your provider adds) from your recent mail.
+If it can't find one that your recent mail agrees on, every sender counts as
+unverified: safe, just more warnings. Drafts, Trash and Archive are found by
+the flag the server puts on them (`auto` in the config), so they work in any
+provider and any language.
+
+## Models
+
+```yaml
+models:
+  provider: openrouter        # openrouter | anthropic | openai | ollama | openai-compatible
+  model: anthropic/claude-opus-5.5
+  # base_url: http://localhost:11434/v1     # ollama / openai-compatible
+```
+
+| Provider | Key in `.env` | Notes |
+|---|---|---|
+| `openrouter` (default) | `OPENROUTER_API_KEY` | many models with one key; `data_collection: deny` and `zdr: true` restrict which providers see your mail |
+| `anthropic` | `ANTHROPIC_API_KEY` | Claude directly (official SDK), e.g. `claude-opus-5-5` |
+| `openai` | `OPENAI_API_KEY` | the model name as in your OpenAI account |
+| `ollama` | none | a local model: your mail never leaves the server. Weaker plans and summaries |
+| `openai-compatible` | `OPENAI_COMPATIBLE_API_KEY` (optional) | vLLM, LM Studio, any server with OpenAI's chat API, at `base_url` |
+
+The setup wizard asks which one. The safety doesn't depend on the model: a
+weaker model makes worse plans and summaries, not leaks, because the
+router decides what leaves. With Ollama on the same server as the Docker
+install, make Ollama listen beyond localhost (`OLLAMA_HOST=0.0.0.0`, or the
+Docker bridge address) and use `http://host.docker.internal:11434/v1`.
 
 ## Try it
 
@@ -292,7 +335,8 @@ checks each answer before saving it:
 
 1. your Gmail address and an **app password** (with the links; a real login
    to Gmail checks it);
-2. an **OpenRouter key** (checked with OpenRouter) and the model;
+2. the **AI**: an OpenRouter, Anthropic or OpenAI key (checked with the
+   provider) and the model, or a local Ollama;
 3. a **Telegram bot** from @BotFather (checked with Telegram);
 4. a link that opens your bot with a one-time code: press Start, and Hester
    greets you. Only whoever opens that link becomes the owner.
@@ -354,16 +398,21 @@ Only your chat can answer. No answer within the timeout counts as reject.
 
 ## Privacy
 
-- **Your mail goes to a model provider.** The reader and drafter send email
-  content to OpenRouter and from there to the model's provider. The config
-  sets `data_collection: deny` (only providers that don't store or train on
-  the data); set `zdr: true` for zero-data-retention endpoints only. If that
-  is not acceptable for your mail, don't use a hosted model.
+- **Your mail goes to a model provider**, unless you use a local model.
+  The reader and drafter send email content to the provider you chose
+  (through OpenRouter: on to the model's provider). With OpenRouter the
+  config sets `data_collection: deny` (only providers that don't store or
+  train on the data); set `zdr: true` for zero-data-retention endpoints
+  only. If no hosted provider is acceptable for your mail, use `ollama`.
 - The flow log (`flows.jsonl`) stores destinations, labels and rule ids, not
   message bodies. `state.sqlite` stores email ids only.
 - With Telegram, approval previews, summaries and bot answers pass through
   Telegram's servers.
 - Nothing is sent to the project's authors.
+
+## Reporting a security problem
+
+Please report privately: see [SECURITY.md](SECURITY.md).
 
 ## What it does not protect against
 
@@ -379,3 +428,7 @@ Only your chat can answer. No answer within the timeout counts as reject.
 
 `SPEC.md` (Hebrew) has the full design, the decisions made while building it,
 and the benchmark results. `bench/` runs AgentDojo (`pip install agentdojo`).
+
+## License
+
+[GNU AGPL-3.0](LICENSE). Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md).

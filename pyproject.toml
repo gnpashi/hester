@@ -2,7 +2,8 @@
 name = "agent"
 version = "0.0.1"
 requires-python = ">=3.11"
-dependencies = ["pyyaml"]
+license = "AGPL-3.0-only"
+dependencies = ["pyyaml", "anthropic>=2,<3"]
 
 [project.optional-dependencies]
 dev = ["pytest"]

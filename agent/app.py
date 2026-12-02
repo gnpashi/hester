@@ -21,7 +21,7 @@ from .connectors.smtp import SmtpConfig, SmtpOutbox
 from .files import Files
 from .interpreter import (ALWAYS, ONCE, REJECT, ApprovalRequest, Interpreter, RecordingMailbox, RecordingOutbox,
                           RejectAll, validate_plan)
-from .models import Drafter, ModelConfig, OpenRouterClient, Planner, Reader
+from .models import Drafter, ModelConfig, make_client, Planner, Reader
 from .rules_file import append_rule, load_policy, merge_suggestions
 from .sandbox import make_sandbox
 from .state import State
@@ -170,7 +170,7 @@ def server_for(cfg: dict, host, client=None):
     if host is None:
         return None
     from .server_agent import ServerAgent
-    return ServerAgent(client or OpenRouterClient(ModelConfig(**cfg.get("models", {}))), host)
+    return ServerAgent(client or make_client(ModelConfig(**cfg.get("models", {}))), host)
 
 
 def open_state(cfg: dict) -> State:
@@ -207,6 +207,10 @@ def planner_context(cfg: dict, conversation=None) -> str:
         lines.append("Scheduled tasks:\n" + "\n".join(
             f"  {r['due'].isoformat(timespec='minutes')}" + (f" every {r['every']}" if r["every"] else "")
             + f": {r['text']}" for r in tasks))
+    src = cfg.get("source") or {}
+    if src.get("type") == "imap" and src.get("host") != "imap.gmail.com":
+        lines.append("The mailbox is not Gmail: a fetch \"search\" matches plain words only "
+                     "(no from:, has:, newer_than: operators; use the sender, since and until filters).")
     skills = skills_for(cfg).context()
     if skills:
         lines.append(skills)
@@ -259,7 +263,7 @@ def _run_once(cfg: dict, request: str, plan: dict, *, approver, reader, drafter,
                                                       fetch_mail=reads_mail(plan))
         client = None
         if reader is None or drafter is None:
-            client = OpenRouterClient(model_cfg)
+            client = make_client(model_cfg)
             reader, drafter = reader or Reader(client), drafter or Drafter(client)
         host = make_host(cfg)
         result = Interpreter(policy=policy, store=store, reader=reader, drafter=drafter, outbox=outbox,

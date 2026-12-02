@@ -2,8 +2,10 @@
 
 For one person on their own server (the one-command install runs it). Every
 step explains what to do, and checks what was typed before saving it:
-  1. your Gmail address and an app password (a real login to Gmail);
-  2. an OpenRouter key (asked from OpenRouter);
+  1. your email address and an app password (a real login to your mail):
+     Gmail, Fastmail, iCloud, Yahoo, or any other IMAP provider;
+  2. the AI: OpenRouter (default), Anthropic, OpenAI, or a local Ollama,
+     with its key checked by the provider;
   3. a Telegram bot token (asked from Telegram);
   4. connecting Telegram: you open the bot through a link with a one-time
      code, so only you become its owner.
@@ -24,11 +26,46 @@ from pathlib import Path
 
 import yaml
 
-from .folder import MODELS, Folder, FolderError, check_gmail, find_start_chat
+from .folder import MODELS, Folder, FolderError, check_gmail, check_imap, detect_authserv, find_start_chat
 from .approvals.telegram import http_call
-from .setup import init_folder
+from .setup import MAIL_PROVIDERS, UNSUPPORTED_DOMAINS, init_folder, provider_for
 
 CONNECT_MINUTES = 10
+
+
+def _get(url: str, headers: dict) -> str | None:
+    """GET a provider's model list: None if the key works, else why not."""
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            json.loads(resp.read())
+        return None
+    except urllib.error.HTTPError as e:
+        return "The key wasn't accepted." if e.code in (401, 403) else f"It answered {e.code}."
+    except (OSError, ValueError) as e:
+        return f"Couldn't reach it ({type(e).__name__})."
+
+
+def check_anthropic(key: str) -> str | None:
+    try:
+        import anthropic
+    except ImportError:
+        return "The anthropic package is missing (pip install anthropic)."
+    try:
+        anthropic.Anthropic(api_key=key, timeout=20).models.list(limit=1)
+        return None
+    except anthropic.AuthenticationError:
+        return "Anthropic didn't accept this key."
+    except Exception as e:  # network errors and the like
+        return f"Couldn't reach Anthropic ({type(e).__name__})."
+
+
+def check_openai(key: str) -> str | None:
+    return _get("https://api.openai.com/v1/models", {"Authorization": f"Bearer {key}"})
+
+
+def check_ollama(base_url: str) -> str | None:
+    return _get(base_url.rstrip("/") + "/models", {})
 
 
 def check_openrouter(key: str) -> str | None:
@@ -52,6 +89,56 @@ mail, which you can cancel any time. Your normal password is never used.
   2. Open  https://myaccount.google.com/apppasswords
   3. Name it "Hester" and press Create.
   4. Copy the 16 letters Google shows (spaces are fine).
+"""
+
+PROVIDER_MENU = """
+Which AI should Hester use?
+  1. OpenRouter: one key for many models (recommended)
+  2. Anthropic: Claude directly, with your Anthropic API key
+  3. OpenAI: with your OpenAI API key
+  4. Ollama: a local model on this server (free, private, weaker)
+"""
+
+ANTHROPIC_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+
+MAIL_GUIDES = {
+    "fastmail": """
+Hester reads your mail with an app password: a separate password just for
+mail, which you can cancel any time. Your normal password is never used.
+
+  1. In Fastmail: Settings > Privacy & Security > Manage app passwords.
+  2. Make a new one with access to "Mail (IMAP/POP/SMTP)", named "Hester".
+  3. Copy the password it shows.
+""",
+    "icloud": """
+Hester reads your mail with an app-specific password, which you can cancel
+any time. Your Apple ID password is never used.
+
+  1. Open  https://account.apple.com  > Sign-In and Security.
+  2. App-Specific Passwords > add one named "Hester".
+  3. Copy the password it shows (xxxx-xxxx-xxxx-xxxx).
+""",
+    "yahoo": """
+Hester reads your mail with an app password, which you can cancel any time.
+Your normal password is never used.
+
+  1. Open  https://login.yahoo.com/account/security
+  2. Generate app password > name it "Hester".
+  3. Copy the password it shows.
+""",
+    "other": """
+Hester reads your mail over IMAP. Use an app password if your provider has
+them (recommended: you can cancel it any time), otherwise your mail password.
+""",
+}
+
+MAIL_MENU = """
+Which email provider is this?
+  1. Gmail or Google Workspace
+  2. Fastmail
+  3. iCloud Mail
+  4. Yahoo Mail
+  5. Another provider (IMAP)
 """
 
 OPENROUTER_GUIDE = """
@@ -87,55 +174,87 @@ def set_host_commands(folder: str | Path, on: bool) -> None:
 
 
 def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secret=getpass, out=print,
-               telegram=http_call, gmail_check=check_gmail, openrouter_check=check_openrouter,
+               telegram=http_call, gmail_check=check_gmail, imap_check=check_imap, authserv_detect=detect_authserv,
+               openrouter_check=check_openrouter,
+               anthropic_check=check_anthropic, openai_check=check_openai, ollama_check=check_ollama,
                sleep=time.sleep, clock=time.monotonic) -> int:
     folder = Path(folder)
     one = Folder(folder)
     out("\n=== Hester setup ===")
 
-    # 0. Folder and Gmail address
+    # 0. Folder and email address
     if (folder / "config.yaml").exists() and not reconfigure:
         email = one.settings().email
-        out(f"Gmail address: {email}")
+        out(f"Email address: {email}")
     else:
         while True:
-            email = ask("Your Gmail address: ").strip()
+            email = ask("Your email address: ").strip()
             if "@" in email and "." in email.split("@")[-1] and " " not in email:
                 break
             out("That doesn't look like an email address.")
+        if email.rsplit("@", 1)[-1].lower() in UNSUPPORTED_DOMAINS:
+            out("Outlook and Hotmail no longer allow app passwords for IMAP (they need OAuth), "
+                "so Hester can't connect to them yet. Use another mailbox, or forward your mail to one.")
+            return 1
+        provider = provider_for(email)
+        host = None
+        if provider is None:
+            out(MAIL_MENU)
+            provider = {"2": "fastmail", "3": "icloud", "4": "yahoo", "5": "other"}.get(
+                ask("Provider [1]: ").strip(), "gmail")
+            if provider == "other":
+                while not (host := ask("Its IMAP server (e.g. imap.example.com): ").strip()):
+                    pass
         if (folder / "config.yaml").exists():
             s = one.settings()
             s.email = email
             one.save_settings(s)
         else:
-            init_folder(folder, email)
+            init_folder(folder, email, provider, host)
             cfg = yaml.safe_load((folder / "config.yaml").read_text(encoding="utf-8"))
             one.write_config(cfg)
     have = one.secrets_set()
+    cfg = one.config()
+    host = cfg["source"]["host"]
+    provider = next((k for k, v in MAIL_PROVIDERS.items() if v["host"] == host), "other")
+    name = MAIL_PROVIDERS[provider]["name"] if provider != "other" else host
 
-    # 1. Gmail app password
+    # 1. Mail app password
     if reconfigure or not have["AGENT_IMAP_PASSWORD"]:
-        out("\n--- 1. Gmail ---" + GMAIL_GUIDE)
+        out(f"\n--- 1. {name} ---" + (GMAIL_GUIDE if provider == "gmail" else MAIL_GUIDES[provider]))
         for _ in range(5):
             password = "".join(secret("App password: ").split())
-            if len(password) != 16 or not password.isalpha():
+            if provider == "gmail" and (len(password) != 16 or not password.isalpha()):
                 out("An app password is 16 letters. Copy it again from Google.")
                 continue
-            out("Checking with Gmail...")
-            problem = gmail_check(email, password)
+            if not password:
+                continue
+            out(f"Checking with {name}...")
+            problem = gmail_check(email, password) if provider == "gmail" else imap_check(host, email, password)
             if problem is None:
                 one.set_secrets({"AGENT_IMAP_PASSWORD": password})
-                out("✓ Gmail works.")
+                out(f"✓ {name} works.")
+                if not MAIL_PROVIDERS[provider]["authserv"]:
+                    _set_authserv(one, authserv_detect(host, email, password), out)
                 break
             out(problem)
         else:
             out("Stopping here. Run setup again when you have the app password.")
             return 1
     else:
-        out("✓ Gmail: already set.")
+        out(f"✓ {name}: already set.")
 
-    # 2. OpenRouter
-    if reconfigure or not have["OPENROUTER_API_KEY"]:
+    # 2. The AI
+    s = one.settings()
+    key_name = {"openrouter": "OPENROUTER_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
+    ready = s.provider == "ollama" or have.get(key_name.get(s.provider, ""), False)
+    if ready and not reconfigure:
+        out(f"✓ AI ({s.provider}): already set.")
+    elif (choice := _choose_provider(ask, out)) != "openrouter":
+        if not _other_provider(choice, one, ask, secret, out, anthropic_check, openai_check, ollama_check):
+            out("Stopping here. Run setup again when you have it.")
+            return 1
+    else:
         out("\n--- 2. OpenRouter ---" + OPENROUTER_GUIDE)
         for _ in range(5):
             key = secret("OpenRouter key: ").strip()
@@ -154,9 +273,8 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
         choice = ask("Model [1]: ").strip() or "1"
         s = one.settings()
         s.model = MODELS[int(choice) - 1] if choice.isdigit() and 1 <= int(choice) <= len(MODELS) else MODELS[0]
+        s.provider, s.base_url = "openrouter", None
         one.save_settings(s)
-    else:
-        out("✓ OpenRouter: already set.")
 
     # 3. Telegram bot
     if reconfigure or not have["TELEGRAM_BOT_TOKEN"]:
@@ -209,6 +327,74 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
 
     out("\nAll set. Hester answers you in Telegram.")
     return 0
+
+
+def _set_authserv(one, found: str | None, out) -> None:
+    """Which server's word to trust on whether a sender is real (see
+    agent/connectors/eml.py). Found from your recent mail; if it can't be
+    found, no sender counts as verified: safe, with more warnings."""
+    cfg = one.config()
+    cfg["source"]["authserv_id"] = found or "unknown.invalid"
+    one.write_config(cfg)
+    if found:
+        out(f"✓ Sender checks come from {found}.")
+    else:
+        out("Couldn't tell which server checks senders here, so every sender will count as unverified "
+            "(safe: you just see more warnings). You can set source.authserv_id in config.yaml later.")
+
+
+def _choose_provider(ask, out) -> str:
+    out(PROVIDER_MENU)
+    choice = ask("AI [1]: ").strip() or "1"
+    return {"2": "anthropic", "3": "openai", "4": "ollama"}.get(choice, "openrouter")
+
+
+def _other_provider(provider, one, ask, secret, out, anthropic_check, openai_check, ollama_check) -> bool:
+    """Anthropic, OpenAI or Ollama: the key (or address), checked, and the model."""
+    s = one.settings()
+    if provider == "ollama":
+        out("\n--- 2. Ollama ---\nInstall Ollama on this server (https://ollama.com), pull a model, e.g.\n"
+            "    ollama pull qwen3:14b\nA local model keeps your mail on this server, but plans and "
+            "summaries are weaker.\nThe safety doesn't depend on the model.")
+        base = ask("Ollama address [http://host.docker.internal:11434/v1]: ").strip() or \
+            "http://host.docker.internal:11434/v1"
+        problem = ollama_check(base)
+        if problem:
+            out(f"Ollama: {problem}")
+            return False
+        s.model = ask("Model [qwen3:14b]: ").strip() or "qwen3:14b"
+        s.provider, s.base_url = "ollama", base
+        one.save_settings(s)
+        out("✓ Ollama works.")
+        return True
+    name, key_name, check, prefix = {
+        "anthropic": ("Anthropic", "ANTHROPIC_API_KEY", anthropic_check, "sk-ant-"),
+        "openai": ("OpenAI", "OPENAI_API_KEY", openai_check, "sk-"),
+    }[provider]
+    out(f"\n--- 2. {name} ---\nCreate an API key in your {name} console and paste it here.")
+    for _ in range(5):
+        key = secret(f"{name} key: ").strip()
+        problem = check(key) if key.startswith(prefix) else f"{name} keys start with {prefix}"
+        if problem is None:
+            one.set_secrets({key_name: key})
+            out(f"✓ {name} works.")
+            break
+        out(problem)
+    else:
+        return False
+    if provider == "anthropic":
+        out("\nWhich model? Better ones cost more per email.")
+        for i, m in enumerate(ANTHROPIC_MODELS, 1):
+            out(f"  {i}. {m}" + ("  (best, recommended)" if i == 1 else "  (cheapest)" if i == 3 else ""))
+        c = ask("Model [1]: ").strip() or "1"
+        s.model = ANTHROPIC_MODELS[int(c) - 1] if c in ("1", "2", "3") else ANTHROPIC_MODELS[0]
+    else:
+        while not (model := ask("Model name, as in your OpenAI account (e.g. gpt-5): ").strip()):
+            pass
+        s.model = model
+    s.provider, s.base_url = provider, None
+    one.save_settings(s)
+    return True
 
 
 def wizard_command(folder: str, reconfigure: bool, host_commands: str | None = None) -> int:

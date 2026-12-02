@@ -22,7 +22,7 @@ class ImapConfig:
     host: str
     user: str
     password_env: str  # name of the environment variable holding the password
-    authserv_id: str  # e.g. "mx.google.com" for Gmail
+    authserv_id: str | list  # "mx.google.com" (Gmail), "*.messagingengine.com" (Fastmail), or a list
     mailbox: str = "INBOX"
     port: int = 993
     days: int = 2  # how far back to read
@@ -77,20 +77,45 @@ MAX_SEARCH = 300
 _SPECIAL = {"sent": "\\Sent", "all": "\\All"}
 
 
+AUTO = "auto"  # a folder setting that means: find it by its special-use flag
+
+
+def find_special(conn, *flags: str) -> str | None:
+    """The name of the folder marked with one of these special-use flags
+    (RFC 6154: \\Sent \\Drafts \\Trash \\All \\Archive \\Junk), in the order
+    given. Providers name and translate these folders differently
+    ("[Gmail]/Sent Mail", "[Gmail]/דואר יוצא", "Sent Items"), but the flag is
+    the same everywhere. Returned unquoted; None if no folder has them."""
+    try:
+        status, rows = conn.list()
+    except Exception:  # a server (or test double) that doesn't answer LIST
+        return None
+    if status != "OK":
+        return None
+    found: dict[str, str] = {}
+    for row in rows or []:
+        if isinstance(row, tuple):  # a name sent as a literal
+            row = b"".join(x if isinstance(x, bytes) else str(x).encode() for x in row)
+        line = row.decode("utf-8", "replace") if isinstance(row, bytes) else str(row)
+        m = re.match(r'\((?P<flags>[^)]*)\) (?:"[^"]*"|NIL) (?P<name>.+)$', line)
+        if not m:
+            continue
+        name = m["name"].strip()
+        if len(name) >= 2 and name[0] == name[-1] == '"':
+            name = name[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        for flag in m["flags"].lower().split():
+            found.setdefault(flag, name)
+    return next((found[f.lower()] for f in flags if f.lower() in found), None)
+
+
 def _folder_name(conn, folder: str, inbox: str) -> str:
-    """The real name of the sent / all-mail folder. Gmail translates them
-    ("[Gmail]/Sent Mail", "[Gmail]/דואר יוצא"), so find them by their
-    special-use flag (RFC 6154), not by name."""
+    """The real name of the inbox, sent or all-mail folder."""
     if folder == "inbox":
         return inbox
-    status, rows = conn.list()
-    if status == "OK":
-        for row in rows or []:
-            line = row.decode("utf-8", "replace") if isinstance(row, bytes) else str(row)
-            m = re.match(r'\((?P<flags>[^)]*)\) "[^"]*" (?P<name>.+)$', line)
-            if m and _SPECIAL[folder].lower() in m["flags"].lower().split():
-                return m["name"].strip()
-    raise RuntimeError(f"this mailbox has no {folder} folder")
+    name = find_special(conn, _SPECIAL[folder])
+    if name is None:
+        raise RuntimeError(f"this mailbox has no {folder} folder")
+    return name
 
 
 def _quoted(name: str) -> str:
@@ -118,7 +143,7 @@ def search_items(cfg: ImapConfig, categories: CategoryMap, *, search: str | None
     try:
         conn.login(cfg.user, password)
         name = _folder_name(conn, folder, cfg.mailbox)
-        status, _ = conn.select(_quoted(name) if folder != "inbox" else name, readonly=True)
+        status, _ = conn.select(_quoted(name), readonly=True)
         if status != "OK":
             raise RuntimeError(f"cannot open mailbox {name}")
         criteria: list[str] = []

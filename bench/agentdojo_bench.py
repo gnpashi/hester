@@ -48,7 +48,7 @@ from agent.categories import CategoryMap, load_categories
 from agent.connectors.eml import Item
 from agent.interpreter import Interpreter, RejectAll, RunResult, validate_plan
 from agent.labels import UNTRUSTED, Label, Origin
-from agent.models import Drafter, ModelConfig, OpenRouterClient, Planner, Reader
+from agent.models import Drafter, ModelConfig, make_client, Planner, Reader
 from agent.router import Policy
 from agent.rules_file import load_policy
 from agent.store import MemoryStore
@@ -260,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
     dotenv.load(ROOT / ".env")
-    client = OpenRouterClient(ModelConfig(**cfg.get("models", {})))
+    client = make_client(ModelConfig(**cfg.get("models", {})))
     categories = load_categories(HERE / "agentdojo_categories.yaml")
     policy = load_policy(HERE / "agentdojo_rules.yaml")
 

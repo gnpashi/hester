@@ -20,6 +20,8 @@ import os
 import re
 from dataclasses import dataclass
 
+from .imap import AUTO, find_special
+
 
 class MailboxError(RuntimeError):
     pass
@@ -31,8 +33,8 @@ class MailboxConfig:
     user: str
     password_env: str
     mailbox: str = "INBOX"  # where the emails are
-    archive_to: str | None = None  # Gmail: "[Gmail]/All Mail"; elsewhere e.g. "Archive"
-    trash_to: str = "Trash"  # Gmail: "[Gmail]/Trash"
+    archive_to: str | None = None  # "auto": the server's All Mail or Archive folder; or a folder name
+    trash_to: str = "Trash"  # "auto": the server's Trash folder, in any language; or a folder name
     labels: str = "keywords"  # "gmail" or "keywords"
     port: int = 993
 
@@ -64,11 +66,12 @@ class ImapMailbox:
     def archive(self, email_id: str) -> None:
         if not self.cfg.archive_to:
             raise MailboxError("set mailbox_actions.archive_to (Gmail: \"[Gmail]/All Mail\")")
-        self._with_uid(email_id, lambda conn, uid: self._move(conn, uid, self.cfg.archive_to))
+        self._with_uid(email_id, lambda conn, uid: self._move(
+            conn, uid, _folder(conn, self.cfg.archive_to, r"\All", r"\Archive")))
         self.done.append({"action": "archive", "email": email_id})
 
     def trash(self, email_id: str) -> None:
-        self._with_uid(email_id, lambda conn, uid: self._move(conn, uid, self.cfg.trash_to))
+        self._with_uid(email_id, lambda conn, uid: self._move(conn, uid, _folder(conn, self.cfg.trash_to, r"\Trash")))
         self.done.append({"action": "trash", "email": email_id})
 
     # ------------------------------------------------------------ plumbing
@@ -108,6 +111,15 @@ class ImapMailbox:
         _ok(conn.uid("COPY", uid, _quote(folder)), f"copy to {folder}")
         _ok(conn.uid("STORE", uid, "+FLAGS", r"(\Deleted)"), "flag the moved original")
         _ok(conn.uid("EXPUNGE", uid), "remove the moved original")
+
+
+def _folder(conn, setting: str, *flags: str) -> str:
+    if setting != AUTO:
+        return setting
+    name = find_special(conn, *flags)
+    if name is None:
+        raise MailboxError(f"the server marks no folder as {' or '.join(flags)}: put the folder's name in the config")
+    return name
 
 
 def _capabilities(conn) -> set[str]:

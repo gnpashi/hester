@@ -43,7 +43,7 @@ from .approvals.telegram import TelegramApprover, find_chat_ids, http_call, toke
 from .bot import bot_command, bot_shortcut, deliver_reminders, memory_text, reminders_text, skills_text  # noqa: F401
 from .interpreter import ApprovalRequest, validate_plan
 from .labels import Label, Origin
-from .models import ModelConfig, OpenRouterClient
+from .models import ModelConfig, make_client
 from .router import UNCATEGORIZED, RuleError, make_always_rule
 from .rules_file import append_rule, auto_file, load_policy, merge_rules, remove_rule
 from .summary import print_summary, summary_lines, unverified_note  # noqa: F401
@@ -123,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.request:
             raise SystemExit("give a request, or --plan-file")
         plan = logged(cfg, args.request, "planning",
-                      lambda: make_plan(cfg, args.request, OpenRouterClient(ModelConfig(**cfg.get("models", {})))))
+                      lambda: make_plan(cfg, args.request, make_client(ModelConfig(**cfg.get("models", {})))))
 
     print("plan:")
     print(json.dumps(plan, ensure_ascii=False, indent=2))

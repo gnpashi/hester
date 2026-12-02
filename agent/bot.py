@@ -12,7 +12,7 @@ from datetime import datetime
 from .app import config_now, logged, make_approver, make_plan, open_state, run_once, skills_for
 from .approvals.telegram import TelegramError
 from .conversation import SMALL_TALK, Conversation, small_talk
-from .models import ModelConfig, OpenRouterClient
+from .models import ModelConfig, make_client
 from .summary import summary_lines
 
 sleep = time.sleep  # replaced in tests
@@ -70,7 +70,7 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
     if conversation is not None:
         conversations[0] = conversation
     if plan_for is None:
-        client = OpenRouterClient(ModelConfig(**cfg.get("models", {})))
+        client = make_client(ModelConfig(**cfg.get("models", {})))
         plan_for = lambda request, conv: make_plan(cfg, request, client, conversation=conv)  # noqa: E731
     try:  # the "/" menu in Telegram
         approver.call("setMyCommands", {"commands": [

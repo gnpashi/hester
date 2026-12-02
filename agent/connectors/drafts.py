@@ -16,6 +16,7 @@ import os
 import time
 from dataclasses import dataclass, field
 
+from .imap import AUTO, find_special
 from .smtp import build_message
 
 
@@ -25,7 +26,7 @@ class DraftsConfig:
     user: str
     password_env: str
     sender: str  # From address on the drafts
-    mailbox: str = "Drafts"  # Gmail: "[Gmail]/Drafts"
+    mailbox: str = "auto"  # auto: the folder the server marks \Drafts (any provider, any language)
     port: int = 993
 
 
@@ -44,10 +45,13 @@ class DraftsOutbox:
         conn = self.connect(self.cfg.host, self.cfg.port)
         try:
             conn.login(self.cfg.user, password)
-            status, data = conn.append(_quote(self.cfg.mailbox), r"(\Draft)",
+            folder = self.cfg.mailbox
+            if folder == AUTO:
+                folder = find_special(conn, r"\Drafts") or "Drafts"
+            status, data = conn.append(_quote(folder), r"(\Draft)",
                                        imaplib.Time2Internaldate(time.time()), msg.as_bytes())
             if status != "OK":
-                raise RuntimeError(f"could not save the draft in {self.cfg.mailbox}: {data!r}")
+                raise RuntimeError(f"could not save the draft in {folder}: {data!r}")
         finally:
             try:
                 conn.logout()

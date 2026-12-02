@@ -17,6 +17,8 @@ services:
     command: ["bot", "--config", "/data/config.yaml"]
     volumes:
       - hester-data:/data
+    # A local model (Ollama) on this server is at http://host.docker.internal:11434/v1
+    extra_hosts: ["host.docker.internal:host-gateway"]
     read_only: true
     tmpfs: ["/tmp:size=16m"]
     cap_drop: [ALL]

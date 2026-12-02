@@ -47,7 +47,7 @@ class Item:
     label: Label
 
 
-def parse_message(raw: bytes, *, authserv_id: str, categories: CategoryMap) -> Item:
+def parse_message(raw: bytes, *, authserv_id: str | list, categories: CategoryMap) -> Item:
     msg: EmailMessage = message_from_bytes(raw, policy=policy.default)  # type: ignore[assignment]
 
     message_id = (msg.get("Message-ID") or "").strip()
@@ -84,7 +84,7 @@ def parse_message(raw: bytes, *, authserv_id: str, categories: CategoryMap) -> I
     )
 
 
-def load_folder(path: str | Path, *, authserv_id: str, categories: CategoryMap) -> list[Item]:
+def load_folder(path: str | Path, *, authserv_id: str | list, categories: CategoryMap) -> list[Item]:
     items = [
         parse_message(p.read_bytes(), authserv_id=authserv_id, categories=categories)
         for p in sorted(Path(path).glob("*.eml"))
@@ -95,12 +95,24 @@ def load_folder(path: str | Path, *, authserv_id: str, categories: CategoryMap) 
 # ------------------------------------------------------------ authentication
 
 
-def _trusted_auth(msg: EmailMessage, authserv_id: str) -> dict:
+def authserv_matches(found: str, trusted: str | list) -> bool:
+    """Is this authserv-id one of our provider's own servers? `trusted` is a
+    name, "*.domain" for any server under that domain (for providers that
+    stamp the receiving host, like mx3.messagingengine.com), or a list."""
+    found = found.lower().rstrip(".")
+    for t in [trusted] if isinstance(trusted, str) else trusted:
+        t = str(t).lower().strip()
+        if found == t or (t.startswith("*.") and found.endswith(t[1:]) and len(found) > len(t) - 1):
+            return True
+    return False
+
+
+def _trusted_auth(msg: EmailMessage, authserv_id: str | list) -> dict:
     """Results from the topmost Authentication-Results header that our server wrote."""
     for value in msg.get_all("Authentication-Results", []):
         text = " ".join(str(value).split())
         parts = [p.strip() for p in text.split(";")]
-        if not parts or parts[0].split()[0].lower() != authserv_id.lower():
+        if not parts or not parts[0] or not authserv_matches(parts[0].split()[0], authserv_id):
             continue
         results: dict[str, dict] = {}
         for part in parts[1:]:

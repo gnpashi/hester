@@ -18,8 +18,10 @@ import yaml
 
 from . import dotenv
 
-SECRET_KEYS = ("OPENROUTER_API_KEY", "AGENT_IMAP_PASSWORD", "TELEGRAM_BOT_TOKEN")
+SECRET_KEYS = ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AGENT_IMAP_PASSWORD",
+               "TELEGRAM_BOT_TOKEN")
 MODELS = ("anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-haiku-5.5")
+PROVIDERS = ("openrouter", "anthropic", "openai", "ollama")
 
 
 class FolderError(ValueError):
@@ -31,6 +33,8 @@ class Settings:
     """What the owner chooses. Secrets are separate (never shown)."""
     email: str
     model: str = MODELS[0]
+    provider: str = "openrouter"
+    base_url: str | None = None  # ollama
     days: int = 7
     timeout_seconds: int = 300
     max_per_hour: int = 10
@@ -39,8 +43,12 @@ class Settings:
     def check(self) -> None:
         if not re.fullmatch(r"[^@\s\"']+@[^@\s\"']+\.[A-Za-z]{2,}", self.email or ""):
             raise FolderError("That email address isn't valid")
-        if self.model not in MODELS:
+        if self.provider not in PROVIDERS:
+            raise FolderError("Unknown AI provider")
+        if self.provider == "openrouter" and self.model not in MODELS:
             raise FolderError("Unknown model")
+        if not re.fullmatch(r"[\w.:/@-]{1,120}", self.model or ""):
+            raise FolderError("A model name has no spaces")
         for name, value, lo, hi in (("Days", self.days, 1, 60), ("Approval timeout", self.timeout_seconds, 30, 3600),
                                     ("Questions per hour", self.max_per_hour, 1, 100)):
             if not lo <= value <= hi:
@@ -71,6 +79,8 @@ class Folder:
         return Settings(
             email=cfg.get("source", {}).get("user", ""),
             model=cfg.get("models", {}).get("model", MODELS[0]),
+            provider=cfg.get("models", {}).get("provider", "openrouter"),
+            base_url=cfg.get("models", {}).get("base_url"),
             days=int(cfg.get("source", {}).get("days", 7)),
             timeout_seconds=int(cfg.get("approvals", {}).get("timeout_seconds", 300)),
             max_per_hour=int(cfg.get("approvals", {}).get("max_per_hour", 10)),
@@ -82,9 +92,10 @@ class Folder:
         cfg = self.config()
         # The mailbox-actions block is kept aside when switched off, so it comes back as it was.
         if s.mailbox_actions and "mailbox_actions" not in cfg:
+            host = cfg.get("source", {}).get("host", "imap.gmail.com")
             cfg["mailbox_actions"] = cfg.pop("_mailbox_actions_off", None) or {
-                "type": "imap", "host": "imap.gmail.com", "password_env": "AGENT_IMAP_PASSWORD",
-                "mailbox": "INBOX", "archive_to": "[Gmail]/All Mail", "trash_to": "[Gmail]/Trash", "labels": "gmail"}
+                "type": "imap", "host": host, "password_env": "AGENT_IMAP_PASSWORD", "mailbox": "INBOX",
+                "archive_to": "auto", "trash_to": "auto", "labels": "gmail" if host == "imap.gmail.com" else "keywords"}
         elif not s.mailbox_actions and "mailbox_actions" in cfg:
             cfg["_mailbox_actions_off"] = cfg.pop("mailbox_actions")
         for block in ("source", "outbox", "mailbox_actions"):
@@ -93,7 +104,13 @@ class Folder:
         cfg["outbox"]["sender"] = s.email
         cfg["source"]["days"] = s.days
         cfg.setdefault("approvals", {}).update(timeout_seconds=s.timeout_seconds, max_per_hour=s.max_per_hour)
-        cfg.setdefault("models", {})["model"] = s.model
+        models = cfg.setdefault("models", {})
+        models["model"] = s.model
+        models["provider"] = s.provider
+        if s.base_url:
+            models["base_url"] = s.base_url
+        else:
+            models.pop("base_url", None)
         self.write_config(cfg)
 
     def chat_id(self) -> int:
@@ -140,22 +157,72 @@ class Folder:
         return self._env().get(key, "")
 
 
-def check_gmail(email: str, password: str, *, connect=imaplib.IMAP4_SSL) -> str | None:
-    """Try to log in to Gmail. None if it worked, else a short reason."""
+def check_imap(host: str, email: str, password: str, *, connect=imaplib.IMAP4_SSL) -> str | None:
+    """Try to log in. None if it worked, else a short reason."""
     try:
-        conn = connect("imap.gmail.com", 993, timeout=20)
+        conn = connect(host, 993, timeout=20)
     except OSError as e:
-        return f"Can't connect to Gmail ({type(e).__name__})"
+        return f"Can't connect to {host} ({type(e).__name__})"
     try:
         conn.login(email, password)
         return None
     except imaplib.IMAP4.error:
-        return "Gmail didn't accept the password. Make sure it's an app password (16 letters), not your regular password."
+        return (f"{host} didn't accept the password. Make sure it's an app password for mail, "
+                "not your regular password.")
     finally:
         try:
             conn.logout()
         except Exception:
             pass
+
+
+def check_gmail(email: str, password: str, *, connect=imaplib.IMAP4_SSL) -> str | None:
+    problem = check_imap("imap.gmail.com", email, password, connect=connect)
+    if problem and "didn't accept" in problem:
+        return "Gmail didn't accept the password. Make sure it's an app password (16 letters), not your regular password."
+    return problem
+
+
+def detect_authserv(host: str, email: str, password: str, *, connect=imaplib.IMAP4_SSL,
+                    sample: int = 15) -> str | None:
+    """Which servers of this provider write the Authentication-Results header
+    (the one that says whether a sender is real). Read from the topmost such
+    header of your recent mail: the provider's own receiving server adds it
+    above anything a sender wrote. To trust it, at least 3 recent emails must
+    agree; otherwise None, and no sender counts as verified (safe, just more
+    warnings). Returns a name, or "*.domain" when the provider stamps
+    different hosts of one domain."""
+    try:
+        conn = connect(host, 993, timeout=20)
+        conn.login(email, password)
+        conn.select("INBOX", readonly=True)
+        status, data = conn.uid("SEARCH", None, "ALL")
+        uids = (data[0].split() if status == "OK" and data and data[0] else [])[-sample:]
+        ids = []
+        for uid in uids:
+            status, parts = conn.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (AUTHENTICATION-RESULTS)])")
+            raw = next((p[1] for p in parts or [] if isinstance(p, tuple) and len(p) > 1), b"")
+            m = re.search(rb"(?im)^Authentication-Results:\s*([A-Za-z0-9.-]+)", raw or b"")
+            if m:
+                ids.append(m.group(1).decode().lower().rstrip("."))
+    except (OSError, imaplib.IMAP4.error):
+        return None
+    finally:
+        try:
+            conn.logout()
+        except Exception:
+            pass
+    if len(ids) < 3:
+        return None
+    best = max(set(ids), key=ids.count)
+    if ids.count(best) >= max(3, len(ids) * 2 // 3):
+        return best
+    # Several hosts (mx1.example.net, mx2.example.net): the domain they share.
+    domains = [".".join(i.split(".")[-2:]) for i in ids if i.count(".") >= 2]
+    common = max(set(domains), key=domains.count) if domains else None
+    if common and domains.count(common) >= max(3, len(ids) * 2 // 3):
+        return "*." + common
+    return None
 
 
 def find_start_chat(call, code: str) -> tuple[int, str] | None:

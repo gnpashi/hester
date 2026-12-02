@@ -53,7 +53,7 @@ def wizard(tmp_path, answers, secrets, bot, **kw):
 
 def test_a_full_setup(tmp_path):
     bot = Bot()
-    code, out = wizard(tmp_path, ["me@gmail.com", "3"],
+    code, out = wizard(tmp_path, ["me@gmail.com", "", "3"],
                        ["wrong", "abcd efgh ijkl mnoq", APP_PASSWORD, "sk-or-BAD", KEY, "bad:token", TOKEN], bot)
     assert code == 0, out
     data = tmp_path / "data"
@@ -71,14 +71,14 @@ def test_a_full_setup(tmp_path):
 
 def test_running_it_again_keeps_what_is_set(tmp_path):
     bot = Bot()
-    wizard(tmp_path, ["me@gmail.com", ""], [APP_PASSWORD, KEY, TOKEN], bot)
+    wizard(tmp_path, ["me@gmail.com", "", ""], [APP_PASSWORD, KEY, TOKEN], bot)
     code, out = wizard(tmp_path, [], [], Bot())  # nothing asked
     assert code == 0 and "already set" in out and "already connected" in out
 
 
 def test_reconfigure_asks_again(tmp_path):
-    wizard(tmp_path, ["me@gmail.com", ""], [APP_PASSWORD, KEY, TOKEN], Bot())
-    code, out = wizard(tmp_path, ["new@gmail.com", "1"], [APP_PASSWORD, KEY, TOKEN], Bot(), reconfigure=True)
+    wizard(tmp_path, ["me@gmail.com", "", ""], [APP_PASSWORD, KEY, TOKEN], Bot())
+    code, out = wizard(tmp_path, ["new@gmail.com", "", "1"], [APP_PASSWORD, KEY, TOKEN], Bot(), reconfigure=True)
     cfg = yaml.safe_load((tmp_path / "data" / "config.yaml").read_text(encoding="utf-8"))
     assert code == 0 and cfg["source"]["user"] == "new@gmail.com" and cfg["outbox"]["sender"] == "new@gmail.com"
 
@@ -86,7 +86,7 @@ def test_reconfigure_asks_again(tmp_path):
 def test_no_start_means_no_owner(tmp_path):
     bot = Bot()
     bot.start_after = 10 ** 9
-    code, out = wizard(tmp_path, ["me@gmail.com", ""], [APP_PASSWORD, KEY, TOKEN], bot)
+    code, out = wizard(tmp_path, ["me@gmail.com", "", ""], [APP_PASSWORD, KEY, TOKEN], bot)
     cfg = yaml.safe_load((tmp_path / "data" / "config.yaml").read_text(encoding="utf-8"))
     assert code == 1 and cfg["approvals"]["chat_id"] == 0 and "Run setup again" in out
 
@@ -97,10 +97,70 @@ def test_five_wrong_passwords_stop_without_saving(tmp_path):
 
 
 def test_the_config_runs_in_the_agent(tmp_path):
-    wizard(tmp_path, ["me@gmail.com", ""], [APP_PASSWORD, KEY, TOKEN], Bot())
+    wizard(tmp_path, ["me@gmail.com", "", ""], [APP_PASSWORD, KEY, TOKEN], Bot())
     from agent.__main__ import load_config, make_approver
     cfg = load_config(str(tmp_path / "data" / "config.yaml"))
     import os
     os.environ.setdefault("TELEGRAM_BOT_TOKEN", TOKEN)
     approver = make_approver(cfg, interactive=False, reject_all=False)
     assert approver.chat_id == 77
+
+
+def test_anthropic_instead_of_openrouter(tmp_path):
+    code, out = wizard(tmp_path, ["me@gmail.com", "2", "2"],  # Anthropic, then the second model
+                       [APP_PASSWORD, "sk-ant-bad", "sk-ant-GOOD", TOKEN], Bot(),
+                       anthropic_check=lambda k: None if k == "sk-ant-GOOD" else "Anthropic didn't accept this key.")
+    cfg = yaml.safe_load((tmp_path / "data" / "config.yaml").read_text(encoding="utf-8"))
+    env = (tmp_path / "data" / ".env").read_text(encoding="utf-8")
+    assert code == 0, out
+    assert cfg["models"]["provider"] == "anthropic" and cfg["models"]["model"] == "claude-sonnet-5-5"
+    assert "ANTHROPIC_API_KEY=sk-ant-GOOD" in env and "OPENROUTER_API_KEY" not in env
+    assert "sk-ant-GOOD" not in out and "didn't accept" in out
+
+
+def test_ollama_needs_no_key(tmp_path):
+    seen = []
+    code, out = wizard(tmp_path, ["me@gmail.com", "4", "", "llama4:8b"], [APP_PASSWORD, TOKEN], Bot(),
+                       ollama_check=lambda url: seen.append(url))
+    cfg = yaml.safe_load((tmp_path / "data" / "config.yaml").read_text(encoding="utf-8"))
+    assert code == 0, out
+    assert cfg["models"]["provider"] == "ollama" and cfg["models"]["model"] == "llama4:8b"
+    assert cfg["models"]["base_url"] == seen[0] == "http://host.docker.internal:11434/v1"
+    from agent.models import ModelConfig
+    assert ModelConfig(**cfg["models"]).key_env is None  # the config loads as a working model setup
+
+
+# ------------------------------------------------------------ mail providers besides Gmail
+
+
+def test_fastmail_is_known_by_its_domain(tmp_path):
+    checked = []
+    code, out = wizard(tmp_path, ["me@fastmail.com", "", ""], ["fm-app-pass", KEY, TOKEN], Bot(),
+                       imap_check=lambda host, e, p: checked.append(host))
+    cfg = yaml.safe_load((tmp_path / "data" / "config.yaml").read_text(encoding="utf-8"))
+    assert code == 0, out
+    assert checked == ["imap.fastmail.com"] and cfg["source"]["authserv_id"] == "*.messagingengine.com"
+    assert cfg["outbox"]["mailbox"] == "auto" and cfg["mailbox_actions"]["labels"] == "keywords"
+    assert "Fastmail" in out and "Manage app passwords" in out
+
+
+def test_icloud_finds_who_checks_senders(tmp_path):
+    code, out = wizard(tmp_path, ["me@icloud.com", "", ""], ["abcd-efgh-ijkl-mnop", KEY, TOKEN], Bot(),
+                       imap_check=lambda host, e, p: None,
+                       authserv_detect=lambda host, e, p: "*.mail.icloud.com")
+    cfg = yaml.safe_load((tmp_path / "data" / "config.yaml").read_text(encoding="utf-8"))
+    assert code == 0 and cfg["source"]["host"] == "imap.mail.me.com"
+    assert cfg["source"]["authserv_id"] == "*.mail.icloud.com" and "Sender checks come from" in out
+
+
+def test_another_provider_and_no_sender_checks_found(tmp_path):
+    code, out = wizard(tmp_path, ["me@acme.example", "5", "imap.acme.example", "", ""], ["pw", KEY, TOKEN], Bot(),
+                       imap_check=lambda host, e, p: None, authserv_detect=lambda host, e, p: None)
+    cfg = yaml.safe_load((tmp_path / "data" / "config.yaml").read_text(encoding="utf-8"))
+    assert code == 0 and cfg["source"]["host"] == "imap.acme.example"
+    assert cfg["source"]["authserv_id"] == "unknown.invalid" and "unverified" in out
+
+
+def test_outlook_is_refused_with_a_reason(tmp_path):
+    code, out = wizard(tmp_path, ["me@outlook.com"], [], Bot())
+    assert code == 1 and "OAuth" in out and not (tmp_path / "data" / "config.yaml").exists()

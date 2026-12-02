@@ -366,3 +366,24 @@ def test_rule_round_trip():
         assert parse_rule(rule_to_dict(rule)) == rule
     always = make_always_rule(POLICY, "send_email", "a@b.com", BANK | HOME, "2026-12-01")
     assert parse_rule(rule_to_dict(always)) == always
+
+
+# ------------------------------------------------------------ own_data: ask (new installs)
+
+
+def test_own_words_are_asked_about_and_always_makes_an_own_rule():
+    from agent.router import OWN, Action, decide, make_always_rule
+    from agent.rules_file import load_policy
+    from agent.labels import Label, Origin
+    policy = load_policy(Path(__file__).resolve().parent.parent / "agent" / "starter_rules")
+    own = Label.empty()
+    d = decide(policy, Action("send_email", ("bob@x.example",)), own)
+    assert d.verdict == "ask" and "own_data: ask" in d.reason
+    assert decide(policy, Action("write_file", ("notes.json",)), own).verdict == "allow"  # stays with the owner
+    rule = make_always_rule(policy, "send_email", "bob@x.example", own, "2026-12-02")
+    assert rule.categories == frozenset({OWN})
+    policy = policy.with_rule(rule)
+    assert decide(policy, Action("send_email", ("bob@x.example",)), own).verdict == "allow"
+    # The rule for the owner's own words doesn't let email data through.
+    mail = Label.of(Origin("email:1", "dana@acme.example", True, frozenset({"work"})))
+    assert decide(policy, Action("send_email", ("bob@x.example",)), mail).verdict == "ask"

@@ -89,7 +89,7 @@ def test_memory_in_the_bot(cfg):  # noqa: F811
     bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
                 plan_for=lambda t, c: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
     assert "dana@example.com" in api.said[0] and f"/forget_{fid}" in api.said[0]
-    assert api.said[1] == "שכחתי." and state.facts() == []
+    assert api.said[1] == "Forgotten." and state.facts() == []
 
 
 # ------------------------------------------------------------ scheduled tasks
@@ -123,7 +123,7 @@ def test_a_due_task_runs_as_a_request(cfg):  # noqa: F811
     ran = []
     n = deliver_reminders(cfg, TelegramApprover(call=api, chat_id=OWNER), now=NOW + timedelta(minutes=10),
                           run=lambda text, thread: ran.append((text, thread)))
-    assert n == 1 and ran == [("what came in?", 0)] and api.said[0].startswith("🗓 משימה מתוזמנת")
+    assert n == 1 and ran == [("what came in?", 0)] and api.said[0].startswith("🗓 Scheduled task")
     (r,) = state.reminders()  # moved to tomorrow, not run again in 30 s
     assert r["due"] == NOW + timedelta(days=1, minutes=5)
 
@@ -141,7 +141,7 @@ def test_the_bot_runs_a_due_task(cfg):  # noqa: F811
     bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
                 plan_for=plan_for, reader=ManifestReader(), drafter=LeakyDrafter())
     assert asked.count("answer dana") == 2 and state.reminders() == []
-    assert any(s.startswith("🗓 משימה מתוזמנת: answer dana") for s in api.said)
+    assert any(s.startswith("🗓 Scheduled task: answer dana") for s in api.said)
 
 
 # ------------------------------------------------------------ fixes found in review

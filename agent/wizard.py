@@ -79,9 +79,9 @@ You talk to Hester, and approve what she does, in Telegram, through your own bot
   3. BotFather replies with a token like  123456789:AA...  Copy it.
 """
 
-WELCOME = ("היי, אני Hester ✓ החיבור הושלם.\n"
-           "כתוב לי בקשה על המייל שלך, למשל: מה הגיע היום? / תענה למיילים החדשים.\n"
-           "על כל דבר שהכללים לא מתירים, אשאל אותך כאן קודם.")
+WELCOME = ("Hi, I'm Hester ✓ You're connected.\n"
+           "Send me a request about your mail, for example: what came in today? / answer the new emails.\n"
+           "Anything your rules don't allow, I ask you about here first.")
 
 
 def set_host_commands(folder: str | Path, on: bool) -> None:

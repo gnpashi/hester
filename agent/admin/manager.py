@@ -58,13 +58,13 @@ class Settings:
 
     def check(self) -> None:
         if not re.fullmatch(r"[^@\s\"']+@[^@\s\"']+\.[A-Za-z]{2,}", self.email or ""):
-            raise AgentError("כתובת המייל לא תקינה")
+            raise AgentError("That email address isn't valid")
         if self.model not in MODELS:
-            raise AgentError("מודל לא מוכר")
-        for name, value, lo, hi in (("ימים", self.days, 1, 60), ("זמן המתנה לאישור", self.timeout_seconds, 30, 3600),
-                                    ("שאלות בשעה", self.max_per_hour, 1, 100)):
+            raise AgentError("Unknown model")
+        for name, value, lo, hi in (("Days", self.days, 1, 60), ("Approval timeout", self.timeout_seconds, 30, 3600),
+                                    ("Questions per hour", self.max_per_hour, 1, 100)):
             if not lo <= value <= hi:
-                raise AgentError(f"{name}: בין {lo} ל-{hi}")
+                raise AgentError(f"{name}: between {lo} and {hi}")
 
 
 @dataclass
@@ -110,7 +110,7 @@ class AgentManager:
 
     def folder(self, name: str) -> Path:
         if not NAME.fullmatch(name or ""):
-            raise AgentError("שם: אותיות אנגליות קטנות, ספרות ומקף, 2–31 תווים, מתחיל באות")
+            raise AgentError("Name: lowercase letters, digits and -, 2-31 characters, starting with a letter")
         return self.home / "agents" / name
 
     def names(self) -> list[str]:
@@ -121,7 +121,7 @@ class AgentManager:
         settings.check()
         dest = self.folder(name)
         if dest.exists():
-            raise AgentError("כבר יש סוכן בשם הזה")
+            raise AgentError("There's already an agent with this name")
         try:
             init_folder(dest, settings.email)
             self.save_settings(name, settings)
@@ -200,7 +200,7 @@ class AgentManager:
                 raise AgentError(f"unknown secret {key}")
             value = (value or "").strip()
             if any(c in value for c in "\r\n\"'"):
-                raise AgentError("ערך סודי לא תקין")
+                raise AgentError("Invalid secret value")
             if value:
                 env[key] = value.replace(" ", "") if key == "AGENT_IMAP_PASSWORD" else value  # Gmail shows it in groups of 4
         path = self.folder(name) / ".env"
@@ -267,7 +267,7 @@ class AgentManager:
 
     def start(self, name: str) -> None:
         if self.missing(name):
-            raise AgentError("חסרים פרטים להפעלה (ראה בדף הסוכן)")
+            raise AgentError("Some details are missing (see the agent's page)")
         (self.folder(name) / "enabled").touch()
         if not self.launch:
             return
@@ -408,12 +408,12 @@ def check_gmail(email: str, password: str, *, connect=imaplib.IMAP4_SSL) -> str 
     try:
         conn = connect("imap.gmail.com", 993, timeout=20)
     except OSError as e:
-        return f"אין חיבור ל-Gmail ({type(e).__name__})"
+        return f"Can't connect to Gmail ({type(e).__name__})"
     try:
         conn.login(email, password)
         return None
     except imaplib.IMAP4.error:
-        return "Gmail לא קיבל את הסיסמה. ודא שזו סיסמת אפליקציה (16 אותיות) ולא הסיסמה הרגילה."
+        return "Gmail didn't accept the password. Make sure it's an app password (16 letters), not your regular password."
     finally:
         try:
             conn.logout()

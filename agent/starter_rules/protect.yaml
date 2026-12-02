@@ -1,0 +1,25 @@
+# What never happens, even if you approve it. Deny wins over every allow rule.
+rules:
+  # Bank data never leaves by email or HTTP.
+  - id: bank-never-out
+    deny:
+      categories: [bank]
+      action: [send_email, http_request]
+
+  # Medical information goes to no one,
+  - id: medical-never-out
+    deny:
+      action: [send_email, http_request]
+      categories: [medical]
+    # except a reply to the clinic itself, about the email it sent, with only its content.
+    unless:
+      to: "$origin.sender"
+      data_from: "$origin"
+      require:
+        sender_verified: true
+
+  # Bank and medical mail is never moved to the trash.
+  - id: keep-bank-and-medical
+    deny:
+      action: trash
+      categories: [bank, medical]

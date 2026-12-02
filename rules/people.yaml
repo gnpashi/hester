@@ -7,7 +7,7 @@ rules:
       to: [partner@example.com]
       categories: [personal, home]
 
-  # מיילי עבודה מותר להעביר לשני קולגות קבועים.
+  # Work mail may be forwarded to two regular colleagues.
   - id: work-to-team
     allow:
       action: send_email

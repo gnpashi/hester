@@ -14,7 +14,7 @@ Models (the isolated reader and the drafter) are plugged in from outside.
 Whatever they return is labeled by the interpreter from their *inputs*, not
 by anything they say, so a manipulated model cannot launder a label.
 
-Step forms (see SPEC.md, "שפת התוכנית"):
+Step forms (see SPEC.md, the plan language):
 
   {"id": "mails", "fetch": {"source": "email", "since": "today 06:00", "unread": true}}
   {"id": "info", "extract": {"from": "m", "schema": "triage_v1"}}

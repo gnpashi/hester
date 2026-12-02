@@ -224,10 +224,20 @@ listed in the summary; see `config.imap.example.yaml` to turn them on.
 
 ## Rules
 
-`rules/` is the routing map, split by topic (`general.yaml`, `finance.yaml`,
-`medical.yaml`, `people.yaml`, `mailbox.yaml`). All files load together: a `deny` in any file
-wins over an `allow` in any other, and `default` is set in one file only.
-Examples:
+**A new install asks about everything.** Its rules (`agent/starter_rules/`)
+allow nothing and only deny: bank and medical data never leave, and bank or
+medical mail is never trashed. `own_data: ask` means even what you write
+yourself ("email Bob that I'm late") is asked about before it is sent. Each
+"Always approve" adds one narrow rule to `rules/auto.yaml`, so Hester asks
+less as you teach her. When you trust her with your own words, set
+`own_data: allow`. Saving files, reminders and running skills on your own
+words are never asked about: nothing leaves.
+
+`rules/` is the routing map, split by topic. All files load together: a
+`deny` in any file wins over an `allow` in any other, and `default` and
+`own_data` are each set in one file only. Rules name your own words as the
+category `own`. The `rules/` folder in this repo is a fuller example set
+(used by the tests). Examples:
 
 ```yaml
 default: ask

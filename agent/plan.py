@@ -3,7 +3,7 @@
 A plan comes from the planner, which never sees email content. This check is
 static: known step types and actions, every reference defined, and the
 fields that must be constants (from the owner's request) really are
-constants. See SPEC.md, "שפת התוכנית".
+constants. See SPEC.md, the plan language.
 """
 
 from __future__ import annotations

@@ -246,7 +246,7 @@ def test_bot_runs_only_the_owners_own_requests(cfg):
                 plan_for=lambda text, conv: planned.append(text) or reply_plan(DANA),
                 reader=ManifestReader(), drafter=LeakyDrafter())
     assert planned == ["answer dana"]
-    assert "כתוב לי בקשה" in api.said[0]  # /start got the help text
+    assert "Send me a request" in api.said[0]  # /start got the help text
     assert api.said[1].startswith("sent ")  # no "working on it" message: "typing..." instead
 
 
@@ -258,7 +258,7 @@ def test_bot_reports_failures_instead_of_dying(cfg):
         raise ValueError("the planner could not make a valid plan")
 
     bot_command(cfg, max_requests=1, approver=approver, plan_for=bad_plan)
-    assert api.said[-1].startswith("נכשל: ValueError")
+    assert api.said[-1].startswith("failed: ValueError")
 
 
 def test_messages_during_an_approval_are_kept_for_the_bot():
@@ -342,7 +342,10 @@ def test_init_makes_a_ready_folder_and_never_overwrites(tmp_path):
     cfg = load_config(str(folder / "config.yaml"))
     assert cfg["source"]["user"] == "dana@gmail.com" and cfg["outbox"]["type"] == "drafts"
     assert cfg["approvals"]["chat_id"] == 0
-    assert "tidy-by-itself" in {r.id for r in load_policy(folder / "rules").rules}
+    policy = load_policy(folder / "rules")  # the starter rules: ask about everything, never bank/medical out
+    assert policy.default == "ask" and policy.own_data == "ask"
+    assert {"bank-never-out", "medical-never-out"} <= {r.id for r in policy.rules}
+    assert not [r for r in policy.rules if r.effect == "allow"]
     env = (folder / ".env").read_text(encoding="utf-8")
     assert "OPENROUTER_API_KEY=\n" in env and "AGENT_IMAP_PASSWORD=\n" in env  # empty: no secrets copied
 

@@ -13,9 +13,9 @@ rules:
     require:
       sender_verified: true
 
-  # ---- הכללים שלי. להחליף את כתובות ה-example בכתובות האמיתיות ----
+  # ---- My rules. Replace the example addresses with real ones ----
 
-  # לשלוח לעצמי כל דבר (חוץ ממה שכלל deny חוסם, למשל בנק).
+  # Send anything to myself (except what a deny rule blocks, e.g. bank).
   - id: anything-to-me
     allow:
       action: send_email

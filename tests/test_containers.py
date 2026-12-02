@@ -163,7 +163,7 @@ def test_the_join_side_only_flips_the_flag(tmp_path, docker):
     join = JoinApp(public, telegram=telegram, gmail_check=lambda e, p: None)
     join.handle("POST", f"/join/{token}/gmail", {"password": "abcd efgh ijkl mnop", "consent": "on"}, None, "1.1.1.1")
     status, _, body = join.handle("POST", f"/join/{token}/telegram", {}, None, "1.1.1.1")
-    assert "הכל מוכן" in body.decode()
+    assert "All set" in body.decode()
     assert docker.calls == [] or all("containers/create" not in c[1] for c in docker.calls)
     assert (admin.folder("dana") / "enabled").exists()
     admin.supervise()

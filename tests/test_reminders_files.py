@@ -82,7 +82,7 @@ def test_a_reminder_from_an_unverified_email_warns(cfg, tmp_path):  # noqa: F811
                 outbox=RecordingOutbox(), now=NOW, memory=state).run(plan)
     api = ChatBot([])
     sent = deliver_reminders(cfg, TelegramApprover(call=api, chat_id=OWNER), now=NOW + timedelta(hours=2))
-    assert sent == 1 and api.said[0].startswith("⏰ תזכורת:") and "לא מאומת" in api.said[0]
+    assert sent == 1 and api.said[0].startswith("⏰ Reminder:") and "unverified sender" in api.said[0]
     assert State(cfg["_base"] / "state.sqlite").reminders() == []
 
 
@@ -93,7 +93,7 @@ def test_reminders_can_be_listed_and_cancelled_in_the_bot(cfg):  # noqa: F811
     bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
                 plan_for=lambda t, c: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
     assert "call the bank" in api.said[0] and f"/cancel_{rid}" in api.said[0]
-    assert api.said[1] == "בוטל." and state.reminders() == []
+    assert api.said[1] == "Cancelled." and state.reminders() == []
 
 
 # ------------------------------------------------------------ files

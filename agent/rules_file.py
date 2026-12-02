@@ -45,19 +45,25 @@ def load_policy(path: str | Path) -> Policy:
     if not p.is_dir():
         return _parse_text(p.read_text(encoding="utf-8"), str(p))
     default, default_from, rules, where = None, None, [], {}
+    own_data, own_from = None, None
     for f in rule_files(p):
         text = f.read_text(encoding="utf-8")
         part = _parse_text(text, f.name)
-        if "default" in (yaml.safe_load(text) or {}):
+        keys = yaml.safe_load(text) or {}
+        if "default" in keys:
             if default_from is not None:
                 raise RuleError(f"{f.name}: 'default' is already set in {default_from}; set it in one file")
             default, default_from = part.default, f.name
+        if "own_data" in keys:
+            if own_from is not None:
+                raise RuleError(f"{f.name}: 'own_data' is already set in {own_from}; set it in one file")
+            own_data, own_from = part.own_data, f.name
         for rule in part.rules:
             if rule.id in where:
                 raise RuleError(f"rule id {rule.id} is in both {where[rule.id]} and {f.name}")
             where[rule.id] = f.name
             rules.append(rule)
-    return Policy(default=default or Policy().default, rules=tuple(rules))
+    return Policy(default=default or Policy().default, rules=tuple(rules), own_data=own_data or Policy().own_data)
 
 
 def file_of_rule(path: str | Path, rule_id: str) -> Path:

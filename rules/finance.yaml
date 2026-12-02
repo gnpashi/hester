@@ -15,14 +15,14 @@ rules:
       categories: [bank]
       action: [send_email, http_request]
 
-  # קבלות מקניות נכנסות לאפליקציית התקציב.
+  # Shopping receipts go into the budget app.
   - id: receipts-to-budget
     allow:
       action: write_app
       app: budget
       categories: [shopping]
 
-  # מסמכי מס ובנק לרואה החשבון. bank-never-out עדיין גובר על בנק במייל.
+  # Tax and bank documents to the accountant. bank-never-out still wins for bank mail.
   - id: tax-to-accountant
     allow:
       action: send_email

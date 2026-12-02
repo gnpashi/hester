@@ -90,7 +90,7 @@ def test_remove_a_handwritten_rule_keeps_the_rest(workdir):
     assert removed.id == "work-to-team"
     text = (path / "people.yaml").read_text(encoding="utf-8")
     assert "work-to-team" not in text and "colleague1@example.com" not in text
-    assert "מיילי עבודה מותר להעביר" not in text  # its own comment went with it
+    assert "Work mail may be forwarded" not in text  # its own comment went with it
     assert "may be forwarded to my partner" in text  # the other rule's comment stayed
     assert load_policy(path).rules == tuple(r for r in before.rules if r.id != "work-to-team")
 

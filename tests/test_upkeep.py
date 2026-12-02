@@ -164,6 +164,6 @@ def test_unverified_sender_is_flagged():
     assert unverified_note(label(verified=True).to_dict()) == ""
     assert unverified_note(Label.empty().to_dict()) == ""  # a constant: no sender to warn about
     req = ApprovalRequest("send_email", ("a@b.example",), label(), "why", "hi")
-    assert question_text(req).startswith("⚠️ שולח לא מאומת")
+    assert question_text(req).startswith("⚠️ Unverified sender")
     ok = ApprovalRequest("send_email", ("a@b.example",), label(verified=True), "why", "hi")
     assert "⚠️" not in question_text(ok)

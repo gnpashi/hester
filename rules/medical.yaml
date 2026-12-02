@@ -1,10 +1,10 @@
 rules:
-  # מידע רפואי לא יוצא לאף אחד, גם לא אליי.
+  # Medical information goes to no one, not even to me.
   - id: medical-never-out
     deny:
       action: [send_email, http_request]
       categories: [medical]
-    # חוץ מתשובה למרפאה עצמה, על המייל שהיא שלחה ורק עם התוכן שלו.
+    # Except a reply to the clinic itself, about the email it sent, with only its content.
     unless:
       to: "$origin.sender"
       data_from: "$origin"

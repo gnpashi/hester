@@ -134,7 +134,7 @@ def test_telegram_offers_no_always_button_for_commands():
     tg = TelegramApprover(call=call, chat_id=5, timeout_seconds=0)
     tg.ask(ApprovalRequest("run_command", ("server",), Label.empty(), "always asked", "Run on the server:\n\nls"))
     rows = sent[0]["reply_markup"]["inline_keyboard"]
-    assert [r[0]["text"] for r in rows] == ["אשר פעם אחת", "דחה"]
+    assert [r[0]["text"] for r in rows] == ["Approve once", "Reject"]
 
 
 def test_the_planner_is_told_about_commands():

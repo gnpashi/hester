@@ -155,7 +155,7 @@ def test_small_talk_costs_no_model_call(cfg):  # noqa: F811
     api, asked = run_bot(cfg, ["היי", "תודה", "/new", "what did dana write?"], [triage_plan(DANA)], conv)
     assert [a[0] for a in asked] == ["what did dana write?"]
     assert asked[0][1] == ""  # /new forgot the earlier turn
-    assert "Hester" in api.said[0] and api.said[1] == "בשמחה 🙂" and "שיחה חדשה" in api.said[2]
+    assert "Hester" in api.said[0] and api.said[1] == "You're welcome 🙂" and "New conversation" in api.said[2]
 
 
 # ------------------------------------------------------------ the planner

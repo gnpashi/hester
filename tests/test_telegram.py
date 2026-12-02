@@ -77,14 +77,14 @@ def test_buttons(choice, expected):
     assert sent["chat_id"] == OWNER and "parse_mode" not in sent  # plain text only
     assert sent["link_preview_options"] == {"is_disabled": True}
     rows = sent["reply_markup"]["inline_keyboard"]
-    assert [[b["text"] for b in row] for row in rows] == [["אשר פעם אחת"], ["אשר תמיד"], ["דחה"]]  # one per row
+    assert [[b["text"] for b in row] for row in rows] == [["Approve once"], ["Always approve"], ["Reject"]]  # one per row
 
 
 def test_no_answer_in_time_is_reject():
     approver, bot, clock = make(timeout=60)
     assert approver.ask(request()) == REJECT
     edit = [p for m, p in bot.calls if m == "editMessageText"][0]
-    assert "לא התקבלה תשובה בזמן" in edit["text"]
+    assert "No answer in time" in edit["text"]
 
 
 def test_presses_by_someone_else_are_ignored():
@@ -100,7 +100,7 @@ def test_old_buttons_cannot_answer_a_new_question():
     bot.press("r")
     assert approver.ask(request()) == REJECT
     answered = [p for m, p in bot.calls if m == "answerCallbackQuery"]
-    assert answered[0]["text"] == "השאלה הזו כבר לא פעילה"
+    assert answered[0]["text"] == "This question has expired"
 
 
 def test_rate_limit_and_summary():
@@ -114,7 +114,7 @@ def test_rate_limit_and_summary():
     assert bot.methods().count("sendMessage") == asked_before
     approver.finish()
     summary = bot.calls[-1][1]["text"]
-    assert "עוד 2 בקשות נדחו בלי לשאול" in summary and "x@a.example" in summary
+    assert "2 more requests were rejected without asking" in summary and "x@a.example" in summary
     # An hour later questions are asked again.
     clock.t += 3601
     bot.press("o")
@@ -123,7 +123,7 @@ def test_rate_limit_and_summary():
 
 def test_question_text_shows_what_and_where():
     text = question_text(request("mallory@evil.example", cats=["bank"]))
-    assert "mallory@evil.example" in text and "לא מאומת" in text and "bank" in text
+    assert "mallory@evil.example" in text and "NOT verified" in text and "bank" in text
     long = ApprovalRequest("send_email", ("a@b.example",), Label.empty(), "r", "x" * 5000)
     assert len(question_text(long)) < 2000
 

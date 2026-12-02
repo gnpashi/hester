@@ -215,10 +215,10 @@ class TelegramApprover:
             "link_preview_options": {"is_disabled": True},
             # One button per row: full-width buttons are easier to read and to press.
             "reply_markup": {"inline_keyboard": [
-                [{"text": "אשר פעם אחת", "callback_data": f"{qid}:o"}],
+                [{"text": "Approve once", "callback_data": f"{qid}:o"}],
                 *([] if request.action in NO_ALWAYS else  # a command or a script is never approved for always
-                  [[{"text": "אשר תמיד", "callback_data": f"{qid}:a"}]]),
-                [{"text": "דחה", "callback_data": f"{qid}:r"}],
+                  [[{"text": "Always approve", "callback_data": f"{qid}:a"}]]),
+                [{"text": "Reject", "callback_data": f"{qid}:r"}],
             ]},
         })
         try:
@@ -230,9 +230,9 @@ class TelegramApprover:
         finally:
             with self._lock:
                 self._waiting.pop(qid, None)
-        label = {ONCE: "✅ אושר פעם אחת", ALWAYS: "✅ אושר תמיד (נוסף כלל)", REJECT: "❌ נדחה"}[answer or REJECT]
+        label = {ONCE: "✅ Approved once", ALWAYS: "✅ Always approved (rule added)", REJECT: "❌ Rejected"}[answer or REJECT]
         if answer is None:
-            label = "⌛ לא התקבלה תשובה בזמן, נדחה"
+            label = "⌛ No answer in time: rejected"
         self.call("editMessageText", {
             "chat_id": self.chat_id,
             "message_id": msg["message_id"],
@@ -254,7 +254,7 @@ class TelegramApprover:
                 data = cq.get("data", "")
                 got_qid, _, choice = data.partition(":")
                 if got_qid != qid:
-                    self.call("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "השאלה הזו כבר לא פעילה"})
+                    self.call("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "This question has expired"})
                     continue
                 answer = {"o": ONCE, "a": ALWAYS, "r": REJECT}.get(choice)
                 if answer is None:
@@ -282,7 +282,7 @@ class TelegramApprover:
                 slot = None
         try:
             self.call("answerCallbackQuery", {"callback_query_id": cq["id"]} if slot is not None else
-                      {"callback_query_id": cq["id"], "text": "השאלה הזו כבר לא פעילה"})
+                      {"callback_query_id": cq["id"], "text": "This question has expired"})
         except Exception:
             pass
         return True
@@ -304,12 +304,12 @@ class TelegramApprover:
         if not skipped:
             return
         self.skipped = skipped  # the lines below read it
-        lines = [f"עוד {len(self.skipped)} בקשות נדחו בלי לשאול (יותר מ-{self.max_per_hour} שאלות בשעה):"]
+        lines = [f"{len(self.skipped)} more requests were rejected without asking (over {self.max_per_hour} questions an hour):"]
         for r in self.skipped[:20]:
             lines.append(f"• {r.action} → {', '.join(r.targets)}")
         if len(self.skipped) > 20:
-            lines.append(f"• ועוד {len(self.skipped) - 20}")
-        lines.append("אפשר להריץ שוב כדי לעבור עליהן.")
+            lines.append(f"• and {len(self.skipped) - 20} more")
+        lines.append("Run the request again to go through them.")
         self.skipped = []
         self.call("sendMessage", {**self._where(), "text": "\n".join(lines),
                                   "link_preview_options": {"is_disabled": True}})
@@ -317,20 +317,22 @@ class TelegramApprover:
 
 def question_text(r: ApprovalRequest) -> str:
     lab = r.label.to_dict()
-    verified = "מאומת" if lab["sender_verified"] else "לא מאומת"
-    action = {"send_email": "לשלוח מייל", "write_app": "לכתוב לאפליקציה", "run_skill": "להריץ סקיל ולשלוח",
-              "approve_script": "לאשר את הסקריפט של הסקיל"}.get(r.action, r.action)
+    verified = "verified" if lab["sender_verified"] else "NOT verified"
+    action = {"send_email": "Send an email", "write_app": "Write to an app", "run_skill": "Run a skill that sends data",
+              "approve_script": "Approve the script of the skill", "archive": "Archive", "mark_read": "Mark as read",
+              "trash": "Move to trash", "label": "Label", "write_file": "Write the file",
+              "run_command": "Run a command on the server"}.get(r.action, r.action)
     preview = r.preview if len(r.preview) <= PREVIEW_CHARS else r.preview[:PREVIEW_CHARS] + "…"
     if r.action == "approve_script" and len(r.preview) > PREVIEW_CHARS:
-        preview = "(הקוד המלא בהודעות למעלה: קרא אותו לפני שאתה מאשר)"
-    warning = ("⚠️ שולח לא מאומת: הטקסט למטה עלול לנסות לשכנע אותך. אל תפעל לפי מה שכתוב בו.\n"
+        preview = "(the full code is in the messages above: read it before you approve)"
+    warning = ("⚠️ Unverified sender: the text below may try to talk you into something. Don't follow what it says.\n"
                if lab["senders"] and not lab["sender_verified"] else "")
     return (
         warning +
-        f"{action} אל: {', '.join(r.targets)}\n"
-        f"המידע מגיע מ: {', '.join(lab['senders']) or 'אין מקור'} ({verified})\n"
-        f"קטגוריות: {', '.join(lab['categories']) or 'ללא'}\n"
-        f"למה שואלים: {r.reason}\n"
+        f"{action}: {', '.join(r.targets)}\n"
+        f"Data from: {', '.join(lab['senders']) or 'no source'} ({verified})\n"
+        f"Categories: {', '.join(lab['categories']) or 'none'}\n"
+        f"Why I ask: {r.reason}\n"
         f"────────\n{preview}"
     )
 

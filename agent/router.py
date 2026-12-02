@@ -61,7 +61,12 @@ _RULE_KEYS = {"id", "allow", "deny", "require", "unless", "created"}
 _UNLESS_KEYS = {"to", "data_from", "require"}
 _BODY_KEYS = {"action", "to", "app", "host", "tag", "categories", "data_from"}
 _REQUIRE_KEYS = {"sender_verified"}
-_POLICY_KEYS = {"default", "rules"}
+_POLICY_KEYS = {"default", "rules", "own_data"}
+# Data with no source is the owner's own words. With `own_data: ask` (the
+# default for new installs) sending it to people or apps is asked about too,
+# until a rule allows it; rules name it as the category "own".
+OWN = "own"
+OWN_DATA_ASKS = frozenset({"send_email", "write_app", "http_request"})
 
 
 class RuleError(ValueError):
@@ -97,6 +102,7 @@ class Rule:
 class Policy:
     default: str = DENY
     rules: tuple[Rule, ...] = ()
+    own_data: str = ALLOW  # ask: the owner's own words are asked about too, see OWN
 
     def with_rule(self, rule: Rule) -> "Policy":
         if any(r.id == rule.id for r in self.rules):
@@ -150,10 +156,10 @@ def effective_categories(label: Label) -> frozenset[str]:
 
 
 def _decide_one(policy: Policy, kind: str, target: str, label: Label) -> Decision:
-    if label.is_empty:
+    if label.is_empty and (policy.own_data != ASK or kind not in OWN_DATA_ASKS):
         return Decision(ALLOW, (), "data has no source", target)
 
-    cats = effective_categories(label)
+    cats = effective_categories(label) or frozenset({OWN})
 
     for rule in policy.rules:
         if rule.effect != DENY or kind not in rule.actions:
@@ -188,7 +194,8 @@ def _decide_one(policy: Policy, kind: str, target: str, label: Label) -> Decisio
     if not uncovered:
         return Decision(ALLOW, tuple(used), "allowed by " + ", ".join(used), target)
 
-    reason = f"no rule allows {', '.join(sorted(uncovered))} to {target}"
+    reason = (f"you approve everything that goes out (own_data: ask); no rule allows it to {target}"
+              if uncovered == {OWN} else f"no rule allows {', '.join(sorted(uncovered))} to {target}")
     return Decision(policy.default, (), reason, target, frozenset(uncovered))
 
 
@@ -255,7 +262,7 @@ def make_always_rule(policy: Policy, kind: str, target: str, label: Label, creat
         id=rule_id,
         effect=ALLOW,
         actions=frozenset({kind}),
-        categories=effective_categories(label),
+        categories=effective_categories(label) or frozenset({OWN}),  # own words: only own words
         data_from=data_from,
         created=created,
         **dest,
@@ -279,12 +286,15 @@ def parse_policy(data: object) -> Policy:
     default = data.get("default", DENY)
     if default not in (ASK, DENY):
         raise RuleError(f"default must be 'ask' or 'deny', got {default!r}")
+    own_data = data.get("own_data", ALLOW)
+    if own_data not in (ALLOW, ASK):
+        raise RuleError(f"own_data must be 'allow' or 'ask', got {own_data!r}")
 
     raw_rules = data.get("rules") or []
     if not isinstance(raw_rules, list):
         raise RuleError("'rules' must be a list")
 
-    policy = Policy(default=default)
+    policy = Policy(default=default, own_data=own_data)
     for raw in raw_rules:
         policy = policy.with_rule(parse_rule(raw))
     return policy

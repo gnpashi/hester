@@ -142,9 +142,9 @@ class Conversation:
 # ------------------------------------------------------------ small talk
 
 SMALL_TALK = {
-    "thanks": "בשמחה 🙂",
+    "thanks": "You're welcome 🙂",
     "hello": None,  # the help text
-    "new": "התחלנו שיחה חדשה. לא זוכרת מה דיברנו קודם.",
+    "new": "New conversation. I've forgotten what we talked about before.",
 }
 _WORDS = {
     "thanks": {"תודה", "תודה רבה", "תודה!", "thanks", "thank you", "thx", "סבבה", "מעולה", "אחלה", "👍", "🙏"},

@@ -13,16 +13,17 @@ from .manager import AgentManager, check_gmail, find_start_chat
 
 GMAIL_GUIDE = """
 <ol>
-<li>ודא שיש לך <b>אימות דו-שלבי</b> בחשבון Google:
+<li>Make sure your Google account has <b>2-Step Verification</b>:
 <a class="ltr" href="https://myaccount.google.com/signinoptions/two-step-verification" rel="noreferrer" target="_blank">myaccount.google.com/signinoptions/two-step-verification</a>.
-בלי זה Google לא נותן ליצור סיסמת אפליקציה.</li>
-<li>פתח <a class="ltr" href="https://myaccount.google.com/apppasswords" rel="noreferrer" target="_blank">myaccount.google.com/apppasswords</a>
-(התחבר עם <span class="ltr">{email}</span>).</li>
-<li>בשם האפליקציה כתוב <b>Hester</b> ולחץ <b>צור</b>.</li>
-<li>Google מציג סיסמה של 16 אותיות. העתק אותה לכאן (אפשר עם הרווחים).</li>
+Without it, Google doesn't let you create an app password.</li>
+<li>Open <a class="ltr" href="https://myaccount.google.com/apppasswords" rel="noreferrer" target="_blank">myaccount.google.com/apppasswords</a>
+(sign in as <span class="ltr">{email}</span>).</li>
+<li>Name the app <b>Hester</b> and press <b>Create</b>.</li>
+<li>Google shows a 16-letter password. Copy it here (spaces are fine).</li>
 </ol>
-<p class="hint">זו לא הסיסמה הרגילה שלך, והיא נותנת גישה רק למייל. אפשר לבטל אותה בכל רגע באותו עמוד,
-ואז Hester מפסיקה לעבוד מיד. אם אין לך את האפשרות הזו, ייתכן שהחשבון שייך לארגון שחוסם אותה: ספר למי ששלח לך את הקישור.</p>
+<p class="hint">It isn't your regular password, and it gives access to mail only. You can revoke it any time on
+the same page, and Hester stops at once. If you don't see this option, your account may belong to an organization that
+blocks it: tell whoever sent you the link.</p>
 """
 
 
@@ -42,14 +43,14 @@ class JoinApp:
     def handle(self, method: str, path: str, form: dict, token, ip: str):
         parts = path.strip("/").split("/")
         if len(parts) < 2 or parts[0] != "join":
-            return 404, {}, self.page("לא נמצא", "<p>לא נמצא.</p>")
+            return 404, {}, self.page("Not found", "<p>Not found.</p>")
         if self.sessions.locked(ip):
-            return 429, {}, self.page("נסה מאוחר יותר", "<p>יותר מדי ניסיונות. נסה שוב מאוחר יותר.</p>")
+            return 429, {}, self.page("Try later", "<p>Too many attempts. Try again later.</p>")
         name = self.m.invite_for(parts[1])
         if name is None:
             self.sessions.failed(ip)
-            return 404, {}, self.page("הקישור לא תקף", '<div class="card"><h1>הקישור לא תקף</h1>'
-                                      '<p>אולי פג תוקפו או שההקמה כבר הסתיימה. בקש קישור חדש ממי ששלח לך.</p></div>')
+            return 404, {}, self.page("Link not valid", '<div class="card"><h1>This link isn\'t valid</h1>'
+                                      '<p>It may have expired, or setup is already done. Ask whoever sent it for a new one.</p></div>')
         base = f"/join/{parts[1]}"
         step = parts[2] if len(parts) > 2 else ""
         err = ""
@@ -64,7 +65,7 @@ class JoinApp:
             if not err:
                 return 303, {"Location": base}, b""
         elif method == "POST":
-            return 404, {}, self.page("לא נמצא", "<p>לא נמצא.</p>")
+            return 404, {}, self.page("Not found", "<p>Not found.</p>")
         return (400 if err else 200), {}, self.join_page(name, base, err)
 
     def page(self, title: str, body: str) -> bytes:
@@ -72,10 +73,10 @@ class JoinApp:
 
     def save_gmail(self, name: str, form: dict) -> str:
         if form.get("consent") != "on":
-            return "צריך לסמן שקראת והבנת לאן המיילים עוברים."
+            return "Please confirm that you read where your mail goes."
         password = "".join((form.get("password") or "").split())
         if not re.fullmatch(r"[A-Za-z]{16}", password):
-            return "סיסמת אפליקציה היא 16 אותיות באנגלית. העתק אותה שוב מ-Google."
+            return "An app password is 16 letters. Copy it again from Google."
         problem = self.gmail_check(self.m.settings(name).email, password)
         if problem:
             return problem
@@ -86,13 +87,13 @@ class JoinApp:
         token = self.m.secret(name, "TELEGRAM_BOT_TOKEN")
         code = self.m.invite_code(name)
         if not token or not code:
-            return "הבוט עוד לא מוכן. ספר למי ששלח לך את הקישור."
+            return "The bot isn't ready yet. Tell whoever sent you the link."
         try:
             found = find_start_chat(self.telegram(token), code)
         except Exception as x:
-            return f"טלגרם לא ענה ({type(x).__name__}). נסה שוב בעוד דקה."
+            return f"Telegram didn't answer ({type(x).__name__}). Try again in a minute."
         if not found:
-            return "עוד לא ראיתי את ההודעה. לחץ על הקישור לבוט, ואז על Start בטלגרם, וחזור לכאן."
+            return "I haven't seen your message yet. Open the bot link, press Start in Telegram, then come back here."
         self.m.set_chat_id(name, found[0])
         if not self.m.missing(name):
             self.m.end_invite(name)  # the link is used up
@@ -102,40 +103,40 @@ class JoinApp:
     def join_page(self, name: str, base: str, err: str = "") -> bytes:
         s = self.m.settings(name)
         have = self.m.secrets_set(name)
-        who = f" של {e(self.admin_name)}" if self.admin_name else ""
-        intro = (f'<h1>הקמת Hester עבור <span class="ltr">{e(s.email)}</span></h1>'
-                 f'<p>Hester היא עוזרת למייל שעובדת דרך טלגרם. שני צעדים קצרים ואתה בפנים.</p>')
+        who = f" ({e(self.admin_name)}'s)" if self.admin_name else ""
+        intro = (f'<h1>Set up Hester for <span class="ltr">{e(s.email)}</span></h1>'
+                 f'<p>Hester is an email assistant you talk to on Telegram. Two short steps and you\'re in.</p>')
         error = f'<div class="msg err">{e(err)}</div>' if err else ""
         if have["AGENT_IMAP_PASSWORD"]:
-            step1 = '<div class="card"><h2>1. גישה ל-Gmail ✓</h2><p class="hint">נשמר ונבדק.</p></div>'
+            step1 = '<div class="card"><h2>1. Gmail access ✓</h2><p class="hint">Saved and checked.</p></div>'
         else:
-            step1 = (f'<div class="card"><h2>1. גישה ל-Gmail</h2>{GMAIL_GUIDE.format(email=e(s.email))}'
+            step1 = (f'<div class="card"><h2>1. Gmail access</h2>{GMAIL_GUIDE.format(email=e(s.email))}'
                      f'<form method="post" action="{base}/gmail">'
-                     f'<label>סיסמת אפליקציה</label><input name="password" class="ltr" autocomplete="off" '
+                     f'<label>App password</label><input name="password" class="ltr" autocomplete="off" '
                      f'placeholder="xxxx xxxx xxxx xxxx" required>'
-                     f'<label><input type="checkbox" name="consent" required> הבנתי: המיילים שלי נקראים בשרת{who} '
-                     f'ונשלחים לקריאה למודל בינה מלאכותית דרך <span class="ltr">OpenRouter</span>. Hester לא שולחת מייל בשמי: היא שומרת טיוטות, '
-                     f'ושואלת אותי בטלגרם לפני כל דבר שהכללים לא מתירים.</label>'
-                     f'<p><button>בדיקה ושמירה</button></p></form>'
-                     f'<p class="hint">הסיסמה נבדקת מול Gmail לפני שהיא נשמרת, ולא מוצגת שוב לאף אחד.</p></div>')
+                     f'<label><input type="checkbox" name="consent" required> I understand: my mail is read on the server{who} '
+                     f'and sent to an AI model through <span class="ltr">OpenRouter</span> to be read. Hester doesn\'t send mail as me: she saves drafts, '
+                     f'and asks me on Telegram before anything the rules don\'t allow.</label>'
+                     f'<p><button>Check and save</button></p></form>'
+                     f'<p class="hint">The password is checked with Gmail before it is saved, and never shown to anyone again.</p></div>')
         if self.m.chat_id(name):
-            step2 = '<div class="card"><h2>2. טלגרם ✓</h2></div>'
+            step2 = '<div class="card"><h2>2. Telegram ✓</h2></div>'
         elif not have["AGENT_IMAP_PASSWORD"]:
-            step2 = '<div class="card"><h2>2. טלגרם</h2><p class="hint">אחרי הצעד הראשון.</p></div>'
+            step2 = '<div class="card"><h2>2. Telegram</h2><p class="hint">After the first step.</p></div>'
         else:
             link = self.bot_link(name)
-            step2 = (f'<div class="card"><h2>2. טלגרם</h2><ol>'
-                     f'<li>אם אין לך טלגרם, התקן אותו בטלפון.</li>'
-                     f'<li>פתח את הבוט שלך: {link}</li>'
-                     f'<li>בטלגרם לחץ <b>Start</b> (או <b>התחל</b>).</li>'
-                     f'<li>חזור לכאן ולחץ:</li></ol>'
-                     f'<form method="post" action="{base}/telegram"><button>לחצתי Start</button></form></div>')
+            step2 = (f'<div class="card"><h2>2. Telegram</h2><ol>'
+                     f'<li>If you don\'t have Telegram, install it on your phone.</li>'
+                     f'<li>Open your bot: {link}</li>'
+                     f'<li>In Telegram, press <b>Start</b>.</li>'
+                     f'<li>Come back here and press:</li></ol>'
+                     f'<form method="post" action="{base}/telegram"><button>I pressed Start</button></form></div>')
         if self.m.chat_id(name) and have["AGENT_IMAP_PASSWORD"]:
-            body = ('<div class="card"><h1>הכל מוכן ✓</h1><p>Hester עובדת. כתוב לה בטלגרם, למשל:</p>'
-                    '<ul><li>מה הגיע היום?</li><li>תענה למיילים החדשים</li><li>מה קוד האבטחה מפייסבוק?</li></ul>'
-                    '<p class="hint">תשובות נשמרות כטיוטות ב-Gmail שלך, ואתה לוחץ שלח. הקישור הזה כבר לא פעיל.</p></div>')
-            return self.page("מוכן", body)
-        return self.page("הקמה", intro + error + step1 + step2)
+            body = ('<div class="card"><h1>All set ✓</h1><p>Hester is working. Write to her on Telegram, for example:</p>'
+                    '<ul><li>What came in today?</li><li>Answer the new emails</li><li>What\'s the security code from Facebook?</li></ul>'
+                    '<p class="hint">Replies are saved as drafts in your Gmail, and you press Send. This link no longer works.</p></div>')
+            return self.page("Ready", body)
+        return self.page("Setup", intro + error + step1 + step2)
 
     def bot_link(self, name: str) -> str:
         code = self.m.invite_code(name)
@@ -144,6 +145,6 @@ class JoinApp:
         except Exception:
             bot = ""
         if not bot or not code:
-            return "(הבוט עוד לא מוכן. ספר למי ששלח לך את הקישור)"
+            return "(the bot isn't ready yet: tell whoever sent you the link)"
         url = f"https://t.me/{bot}?start={code}"
         return f'<a class="ltr" href="{e(url)}" rel="noreferrer" target="_blank">@{e(bot)}</a>'

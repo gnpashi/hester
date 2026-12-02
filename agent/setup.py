@@ -11,6 +11,7 @@ import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent  # the repo, or /app in the Docker image
+STARTER_RULES = Path(__file__).resolve().parent / "starter_rules"  # what a new install starts with
 
 GMAIL_CONFIG = """\
 # Hester config for {email}. Made by `python -m agent init`.
@@ -87,7 +88,9 @@ def init_folder(folder: str | Path, email: str) -> list[str]:
         (dest / "config.yaml").write_text(GMAIL_CONFIG.format(email=email), encoding="utf-8")
         made.append("config.yaml")
     if not (dest / "rules").exists():
-        shutil.copytree(ROOT / "rules", dest / "rules", ignore=shutil.ignore_patterns("auto.yaml"))
+        # The starter rules: ask about everything (own words too) until the
+        # owner adds rules or presses "Always approve"; never bank/medical out.
+        shutil.copytree(STARTER_RULES, dest / "rules", ignore=shutil.ignore_patterns("auto.yaml"))
         made.append("rules/")
     if not (dest / "categories.yaml").exists():
         shutil.copy(ROOT / "categories.yaml", dest / "categories.yaml")

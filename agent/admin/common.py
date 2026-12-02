@@ -89,10 +89,10 @@ def e(x) -> str:
 
 
 def page(title: str, body: str, *, logged_in: bool = True, csrf: str = "",
-         header: str = '<a href="/">Hester · ניהול</a>') -> bytes:
+         header: str = '<a href="/">Hester · Admin</a>') -> bytes:
     logout = (f'<form class="inline" method="post" action="/logout"><input type="hidden" name="csrf" value="{e(csrf)}">'
-              f'<button class="ghost">יציאה</button></form>') if logged_in else ""
-    return f"""<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
+              f'<button class="ghost">Log out</button></form>') if logged_in else ""
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(title)} · Hester</title>
 <style>{CSS}</style></head><body><header>{header}{logout}</header>
 <main>{body}</main></body></html>""".encode()

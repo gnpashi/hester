@@ -231,7 +231,7 @@ def test_wrong_passwords_lock_the_address(app):
     for _ in range(MAX_FAILS):
         assert app.handle("POST", "/login", {"password": "wrong"}, None, "6.6.6.6")[0] == 401
     status, _, body = app.handle("POST", "/login", {"password": PASSWORD}, None, "6.6.6.6")
-    assert status == 401 and "יותר מדי" in body.decode()
+    assert status == 401 and "Too many" in body.decode()
     assert login(app, ip="1.2.3.4")  # other addresses are not locked out
 
 
@@ -262,11 +262,11 @@ def test_create_connect_and_the_secrets_never_come_back(app):
     assert status == 303 and headers["Location"].startswith("/agent/dana")
     status, _, body = app.handle("POST", "/agent/dana/telegram", {"csrf": csrf}, token, "1.2.3.4")
     page = body.decode()
-    assert "טלגרם מחובר" in page and app.m.chat_id("dana") == 777
+    assert "Telegram connected" in page and app.m.chat_id("dana") == 777
     for value in SECRETS.values():
         assert value not in page and value.replace(" ", "") not in page
     _, _, home = app.handle("GET", "/", {}, token, "1.2.3.4")
-    assert "dana@gmail.com" in home.decode() and "מוכן" in home.decode()
+    assert "dana@gmail.com" in home.decode() and "ready" in home.decode()
 
 
 def test_several_chats_ask_who_the_owner_is(app):
@@ -274,7 +274,7 @@ def test_several_chats_ask_who_the_owner_is(app):
     token, csrf = login(app)
     new_agent(app, token, csrf)
     _, _, body = app.handle("POST", "/agent/dana/telegram", {"csrf": csrf}, token, "1.2.3.4")
-    assert "מי הבעלים" in body.decode() and app.m.chat_id("dana") == 0
+    assert "Who is the owner" in body.decode() and app.m.chat_id("dana") == 0
     app.handle("POST", "/agent/dana/telegram", {"csrf": csrf, "chat_id": "888"}, token, "1.2.3.4")
     assert app.m.chat_id("dana") == 888
     status, _, _ = app.handle("POST", "/agent/dana/telegram", {"csrf": csrf, "chat_id": "999"}, token, "1.2.3.4")
@@ -284,17 +284,17 @@ def test_several_chats_ask_who_the_owner_is(app):
 def test_rules_are_checked_before_they_are_saved(app):
     token, csrf = login(app)
     new_agent(app, token, csrf)
-    path = app.m.folder("dana") / "rules" / "mailbox.yaml"
+    path = app.m.folder("dana") / "rules" / "protect.yaml"
     before = path.read_text(encoding="utf-8")
     status, _, body = app.handle("POST", "/agent/dana/rules",
-                                 {"csrf": csrf, "file": "mailbox.yaml", "text": "rules: [ {id: x, broken"},
+                                 {"csrf": csrf, "file": "protect.yaml", "text": "rules: [ {id: x, broken"},
                                  token, "1.2.3.4")
-    assert status == 400 and "לא נשמר" in body.decode() and path.read_text(encoding="utf-8") == before
+    assert status == 400 and "was not saved" in body.decode() and path.read_text(encoding="utf-8") == before
     status, _, _ = app.handle("POST", "/agent/dana/rules",
                               {"csrf": csrf, "file": "../config.yaml", "text": "x"}, token, "1.2.3.4")
     assert status == 400
     status, _, _ = app.handle("POST", "/agent/dana/rules",
-                              {"csrf": csrf, "file": "mailbox.yaml", "text": before + "\n# ok\n"}, token, "1.2.3.4")
+                              {"csrf": csrf, "file": "protect.yaml", "text": before + "\n# ok\n"}, token, "1.2.3.4")
     assert status == 200 and path.read_text(encoding="utf-8").endswith("# ok\n")
 
 
@@ -383,7 +383,7 @@ def invited(m, monkeypatch):
 
     def gmail_check(email, password):
         checked.append((email, password))
-        return None if password == GOOD_APP_PASSWORD.replace(" ", "") else "Gmail לא קיבל את הסיסמה"
+        return None if password == GOOD_APP_PASSWORD.replace(" ", "") else "Gmail didn't accept the password"
 
     tg = StartTelegram()
     join = JoinApp(m, telegram=tg, gmail_check=gmail_check, admin_name="Guy")
@@ -419,12 +419,12 @@ def test_the_whole_join_flow(invited, m):
     _, _, body = join.handle("GET", base, {}, None, "9.9.9.9")
     assert f"https://t.me/dana_hester_bot?start={code}" in body.decode()
     status, _, body = join.handle("POST", base + "/telegram", {}, None, "9.9.9.9")
-    assert status == 400 and "עוד לא ראיתי" in body.decode()
+    assert status == 400 and "seen your message" in body.decode()
 
     FakePopen.launched = []
     tg.messages = [(666, "hi bot"), (777, f"/start {code}")]  # a stranger wrote too: only the code counts
     status, _, body = join.handle("POST", base + "/telegram", {}, None, "9.9.9.9")
-    assert status == 200 and "הכל מוכן" in body.decode()
+    assert status == 200 and "All set" in body.decode()
     assert m.chat_id("dana") == 777 and len(FakePopen.launched) == 1  # the bot started
     # The link is used up.
     assert join.handle("GET", base, {}, None, "9.9.9.9")[0] == 404

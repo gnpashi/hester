@@ -18,19 +18,20 @@ from .summary import summary_lines
 sleep = time.sleep  # replaced in tests
 
 
-BOT_HELP = ("היי, אני Hester. כתוב לי בקשה, למשל:\n"
-            "• מה הגיע היום?\n"
-            "• תענה למיילים החדשים\n"
-            "• מה קוד האבטחה מפייסבוק?\n"
-            "• תזכירי לי מחר ב-9 להתקשר לבנק\n"
-            "• תשמרי את השולחים של היום ב-contacts.json\n"
-            "• כל בוקר ב-7 תגידי לי מה הגיע מאתמול\n"
-            "• תזכרי שרואת החשבון שלי היא dana@example.com\n"
-            "• מה מזג האוויר בחיפה? מתי נכנסת שבת? כמה זה 100 דולר בשקלים?\n"
-            "אפשר להמשיך משם: «תענה לשני», «תארכב את זה». /new מתחיל שיחה חדשה, "
-            "/reminders מראה תזכורות ומשימות מתוזמנות, /memory מראה מה אני זוכרת, /skills מראה סקילים.\n"
-            "אפשר לשלוח כמה בקשות בלי לחכות: כל תשובה תגיע כתגובה להודעה שלה.\n"
-            "על כל דבר שהכללים לא מתירים, אשאל אותך כאן לפני שהוא יוצא.")
+BOT_HELP = ("Hi, I'm Hester. Send me a request, for example:\n"
+            "• What came in today?\n"
+            "• Answer the new emails\n"
+            "• What's the security code from Facebook?\n"
+            "• Remind me tomorrow at 9 to call the bank\n"
+            "• Save today's senders in contacts.json\n"
+            "• Every morning at 7 tell me what came in since yesterday\n"
+            "• Remember that my accountant is dana@example.com\n"
+            "• Find the contract Dana sent last month\n"
+            "• What's the weather in London? How much is 100 dollars in euros?\n"
+            "You can follow up: \"answer the second one\", \"archive it\". /new starts a new conversation, "
+            "/reminders shows reminders and scheduled tasks, /memory what I remember, /skills my skills.\n"
+            "You can send several requests without waiting: each answer comes as a reply to its message.\n"
+            "Anything your rules don't allow, I ask you about here before it goes out.")
 
 
 MAX_PARALLEL = 4  # requests that run at the same time; more wait their turn
@@ -73,11 +74,11 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
         plan_for = lambda request, conv: make_plan(cfg, request, client, conversation=conv)  # noqa: E731
     try:  # the "/" menu in Telegram
         approver.call("setMyCommands", {"commands": [
-            {"command": "new", "description": "שיחה חדשה"},
-            {"command": "reminders", "description": "תזכורות ומשימות מתוזמנות"},
-            {"command": "memory", "description": "מה Hester זוכרת"},
-            {"command": "skills", "description": "הסקילים שלי"},
-            {"command": "help", "description": "מה אפשר לבקש"},
+            {"command": "new", "description": "start a new conversation"},
+            {"command": "reminders", "description": "reminders and scheduled tasks"},
+            {"command": "memory", "description": "what Hester remembers"},
+            {"command": "skills", "description": "Hester's skills"},
+            {"command": "help", "description": "what you can ask"},
         ]})
     except Exception:
         pass
@@ -92,10 +93,10 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
                                                      drafter=drafter, thread=thread)
                 conv.record(text, result)
                 lines = summary_lines(result, outbox, full=True)
-                lines += [f"נשמר כלל: {r}" for r in added]
+                lines += [f"rule saved: {r}" for r in added]
                 approver.say("\n".join(lines))
             except Exception as e:
-                approver.say(f"נכשל: {type(e).__name__}: {e}")
+                approver.say(f"failed: {type(e).__name__}: {e}")
 
     pool = ThreadPoolExecutor(max_workers=MAX_PARALLEL, thread_name_prefix="request")
     running: list = []
@@ -161,7 +162,7 @@ def bot_shortcut(cfg: dict, approver, text: str, conv: Conversation) -> bool:
             ok = n.isdigit() and state.cancel_reminder(int(n))
         finally:
             state.close()
-        approver.say("בוטל." if ok else "לא מצאתי תזכורת או משימה כזו.")
+        approver.say("Cancelled." if ok else "There's no such reminder or task.")
         return True
     if text.split("@")[0] == "/skills":
         approver.say(skills_text(cfg))
@@ -176,7 +177,7 @@ def bot_shortcut(cfg: dict, approver, text: str, conv: Conversation) -> bool:
             ok = n.isdigit() and state.forget_fact(int(n))
         finally:
             state.close()
-        approver.say("שכחתי." if ok else "לא מצאתי דבר כזה בזיכרון.")
+        approver.say("Forgotten." if ok else "That isn't in my memory.")
         return True
     if text.startswith("/"):
         approver.say(BOT_HELP)
@@ -191,17 +192,17 @@ def reminders_text(cfg: dict) -> str:
     finally:
         state.close()
     if not waiting:
-        return ("אין תזכורות. אפשר לבקש: «תזכירי לי מחר ב-9 להתקשר לבנק», "
-                "או משימה: «כל בוקר ב-7 תגידי לי מה הגיע מאתמול».")
+        return ("No reminders. Try: \"remind me tomorrow at 9 to call the bank\", "
+                "or a task: \"every morning at 7 tell me what came in since yesterday\".")
     lines = []
-    for title, group in (("התזכורות שלך:", [r for r in waiting if not r["request"]]),
-                         ("משימות מתוזמנות:", [r for r in waiting if r["request"]])):
+    for title, group in (("Your reminders:", [r for r in waiting if not r["request"]]),
+                         ("Scheduled tasks:", [r for r in waiting if r["request"]])):
         if group:
             lines.append(title)
         for r in group:
-            every = {"day": " (כל יום)", "week": " (כל שבוע)"}.get(r["every"] or "", "")
+            every = {"day": " (every day)", "week": " (every week)"}.get(r["every"] or "", "")
             lines.append(f"• {r['due'].strftime('%d/%m %H:%M')}{every}: {r['text'][:200]}   "
-                         f"ביטול: /cancel_{r['id']}")
+                         f"cancel: /cancel_{r['id']}")
     return "\n".join(lines)
 
 
@@ -209,18 +210,18 @@ def skills_text(cfg: dict) -> str:
     skills = skills_for(cfg)
     good, bad = skills.all()
     if not good and not bad:
-        return ("אין סקילים. אפשר לבקש למשל: «תיצרי סקיל בשם weather שמביא תחזית מ-api.open-meteo.com», "
-                "ולפני שסקריפט רץ תקבלי ממני את הקוד לאישור.")
-    lines = ["הסקילים שלך:"]
+        return ("No skills yet. Ask for one, e.g. \"make a skill that ...\"; "
+                "before any script runs, you get its code to approve.")
+    lines = ["Skills:"]
     for s in good:
         if s.builtin:
-            how = "מובנה"
+            how = "built in"
         elif s.script is None:
-            how = "הוראות בלבד"
+            how = "instructions only"
         elif skills.approved(s):
-            how = "סקריפט מאושר" + (f", ניגש ל: {', '.join(s.network)}" if s.network else ", בלי רשת")
+            how = "approved script" + (f", reaches {s.reach()}" if s.network else ", no network")
         else:
-            how = f"סקריפט לא מאושר: כדי לאשר, כתוב «תאשרי את הסקיל {s.name}»"
+            how = f"script NOT approved: to approve it, write \"approve the {s.name} skill\""
         lines.append(f"• {s.name}: {s.description} ({how})")
     lines += [f"⚠️ {b}" for b in bad]
     return "\n".join(lines)
@@ -233,8 +234,8 @@ def memory_text(cfg: dict) -> str:
     finally:
         state.close()
     if not facts:
-        return "הזיכרון ריק. אפשר לבקש: «תזכרי שרואת החשבון שלי היא dana@example.com»."
-    return "מה שביקשת שאזכור:\n" + "\n".join(f"• {f['text']}   שכחי: /forget_{f['id']}" for f in facts)
+        return "My memory is empty. Try: \"remember that my accountant is dana@example.com\"."
+    return "What I remember:\n" + "\n".join(f"• {f['text']}   forget: /forget_{f['id']}" for f in facts)
 
 
 def deliver_reminders(cfg: dict, approver, now: datetime | None = None, run=None) -> int:
@@ -248,9 +249,9 @@ def deliver_reminders(cfg: dict, approver, now: datetime | None = None, run=None
     try:
         for r in state.due_reminders(now):
             label = r["label"]
-            warn = ("\n⚠️ הטקסט הגיע ממייל של שולח לא מאומת: " + ", ".join(label.get("senders", []))
+            warn = ("\n⚠️ This text came from an email by an unverified sender: " + ", ".join(label.get("senders", []))
                     if label.get("senders") and not label.get("sender_verified") else "")
-            text = f"🗓 משימה מתוזמנת: {r['text']}" if r["request"] else f"⏰ תזכורת: {r['text']}{warn}"
+            text = f"🗓 Scheduled task: {r['text']}" if r["request"] else f"⏰ Reminder: {r['text']}{warn}"
             thread = r["thread"]
             try:
                 approver.say(text, thread=thread)

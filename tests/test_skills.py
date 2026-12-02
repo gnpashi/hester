@@ -104,7 +104,7 @@ def test_a_skill_without_a_script_is_instructions_for_the_planner(cfg):  # noqa:
     text = planner_context(cfg)
     assert "[morning] my morning routine (no script: instructions only)" in text
     assert "What came in since yesterday" in text
-    assert "morning: my morning routine (הוראות בלבד)" in skills_text(cfg)
+    assert "morning: my morning routine (instructions only)" in skills_text(cfg)
 
 
 def test_skills_only_from_the_owners_words(tmp_path):
@@ -215,7 +215,7 @@ def test_telegram_shows_all_of_a_long_script_and_no_always(tmp_path):
     run({"steps": [save(script=long_script)]}, tmp_path, TelegramApprover(call=api, chat_id=OWNER))
     shown = "".join(api.said[:-1])
     assert "# line 399" in shown  # the whole code, before the question
-    assert [b[0]["text"] for b in api.markup["inline_keyboard"]] == ["אשר פעם אחת", "דחה"]
+    assert [b[0]["text"] for b in api.markup["inline_keyboard"]] == ["Approve once", "Reject"]
     skills = Skills(tmp_path / "skills")
     assert skills.approved(skills.load("double"))
 

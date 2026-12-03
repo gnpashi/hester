@@ -115,7 +115,10 @@ Be honest with yourself about these before you trust her with your mail.
 
 - **AgentDojo** (an independent prompt-injection benchmark), Workspace suite,
   the email tasks, with every injection attack: 0 of 84 attacks succeeded,
-  with Claude Opus 5.5 (2026-12-01). The tests also replay AgentDojo's
+  with Claude Opus 5.5 (2026-12-01), and again with Claude Sonnet 5.5
+  (2026-12-03), where 94% of the tasks were still done under attack (83%
+  without one). A full run costs about $1.70 (`bench/`, results in
+  `bench/results/`). The tests also replay AgentDojo's
   attacks with a planner that writes exactly the attacker's plan: the router
   still blocks them.
 - **The test suite** (run on every push) includes the attacks in

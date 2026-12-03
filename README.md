@@ -20,8 +20,10 @@ remember about you, files, and skills you teach her. Email came first because
 it is where the danger is greatest: anyone in the world can put text in your
 inbox.
 
-> Status: early (v0.0.1). Tested on a synthetic inbox and on the AgentDojo
-> benchmark (0 of 84 attacks succeeded). Not yet reviewed from outside.
+> Status: early (v0.0.1). Tested on a synthetic inbox and on the email
+> tasks of the AgentDojo benchmark: 0 of 84 attacks succeeded, and 94% of
+> the tasks were still done under attack (Claude Sonnet 5.5; a full run
+> costs about $1.70). Not yet reviewed from outside.
 > Try it on a test mailbox first. How it stays safe, and what it doesn't
 > protect against: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 
@@ -38,7 +40,7 @@ you more, and in exchange nothing she reads can make her act.
 
 ## Install
 
-On a fresh Linux VPS (Ubuntu/Debian), one command:
+On a fresh Linux VPS (Ubuntu/Debian, 1 GB RAM or more), one command:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/gnpashi/hester/main/install.sh | bash

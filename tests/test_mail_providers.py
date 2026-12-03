@@ -1,9 +1,7 @@
 """Mail beyond Gmail: folders found by their flags, sender checks from the provider's own servers."""
 
-from agent.connectors.drafts import DraftsConfig, DraftsOutbox
 from agent.connectors.eml import authserv_matches
 from agent.connectors.imap import find_special
-from agent.connectors.mailbox import ImapMailbox, MailboxConfig
 from agent.folder import detect_authserv
 
 LIST = [rb'(\HasNoChildren) "/" "INBOX"',
@@ -55,20 +53,6 @@ def test_folders_are_found_by_their_flag():
     assert find_special(conn, r"\Trash") == "[Gmail]/&BdAF6QXkBdQ-"
     assert find_special(conn, r"\Sent") == 'Sent "Items"'
     assert find_special(conn, r"\Junk") is None
-
-
-def test_drafts_and_mailbox_actions_use_the_found_folders(monkeypatch):
-    monkeypatch.setenv("PW", "x")
-    conn = Conn()
-    DraftsOutbox(DraftsConfig(host="h", user="u", password_env="PW", sender="me@x.example"), connect=conn) \
-        .send_email(("a@b.example",), "hi", "body")
-    assert ("append", '"Brouillons"') in conn.calls
-    box = ImapMailbox(MailboxConfig(host="h", user="u", password_env="PW", archive_to="auto", trash_to="auto"),
-                      connect=conn)
-    box.archive("email:<m1@x>")
-    box.trash("email:<m1@x>")
-    moves = [c for c in conn.calls if c[:2] == ("uid", "MOVE")]
-    assert [m[3] for m in moves] == ['"Archive"', '"[Gmail]/&BdAF6QXkBdQ-"']
 
 
 def test_authserv_patterns():

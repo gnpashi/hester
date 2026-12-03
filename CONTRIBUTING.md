@@ -1,8 +1,8 @@
 # Contributing
 
-Thank you for helping. Hester reads people's mail, so every change is held to
-the security model in [SPEC.md](SPEC.md): email content never chooses actions,
-labels go with the data everywhere, and the router decides what leaves.
+Thank you for helping. Hester keeps people's mail and data, so every change is
+held to the security model in [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md):
+labels go with the data everywhere, and the router decides what each app gets.
 
 ## Before you start
 
@@ -15,15 +15,16 @@ labels go with the data everywhere, and the router decides what leaves.
 ```
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install "pyyaml>=6,<7" "anthropic>=2,<3" tzdata pytest
+pip install "pyyaml>=6,<7" "anthropic>=2,<3" tzdata "cryptography>=44" pytest
 python -m pytest -q
 ```
 
-- Every change comes with tests. A change that touches what can leave, what
-  is asked about, or how labels flow comes with a test that an email can't
+- Every change comes with tests. A change that touches what an app can get,
+  or how labels flow, comes with a test that an email or a tricked app can't
   abuse it.
-- No new dependencies without a good reason: the image ships with two.
-- Keep the docs in step: the README for users, SPEC.md for design decisions.
+- No new dependencies without a good reason: the image ships with four.
+- Keep the docs in step: the README for users, docs/SECURITY-MODEL.md for the
+  security model.
 
 ## License and the contributor agreement
 

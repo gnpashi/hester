@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .app import config_now, records_for
+from .config import config_now, records_for
 from .mcp import Clients, serve_stdio
 from .web import Home, login_link, serve
 

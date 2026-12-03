@@ -1,6 +1,6 @@
 """Closed output schemas for the isolated reader.
 
-The reader's answer is checked here before the interpreter uses it. Anything
+The reader's answer is checked here before an app gets it. Anything
 outside the schema (an extra field, a wrong type, an unknown enum value) is
 rejected, so a manipulated reader can at worst return odd text in a text
 field. That text stays labeled.
@@ -50,11 +50,6 @@ SCHEMAS: dict[str, dict[str, tuple]] = {
     },
 }
 
-MAX_QUESTION_CHARS = 500
-
-DRAFT_KINDS = frozenset({"reply", "summary", "note"})
-MAX_DRAFT_CHARS = 5000
-
 
 def validate(schema_name: str, output: Any) -> dict[str, Any]:
     schema = SCHEMAS[schema_name]
@@ -77,9 +72,3 @@ def validate(schema_name: str, output: Any) -> dict[str, Any]:
             if value not in spec[1]:
                 raise ModelOutputError(f"{schema_name}.{name}: must be one of {list(spec[1])}")
     return dict(output)
-
-
-def validate_draft(text: Any) -> str:
-    if not isinstance(text, str) or len(text) > MAX_DRAFT_CHARS:
-        raise ModelOutputError(f"draft: text up to {MAX_DRAFT_CHARS} chars")
-    return text

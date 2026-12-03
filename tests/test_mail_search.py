@@ -1,23 +1,20 @@
 """Searching the whole mailbox: Gmail search on Gmail, a small local version on the corpus."""
 
-import pytest
+from pathlib import Path
 
-from agent.connectors.imap import ImapConfig, search_items
-from agent.interpreter import Interpreter, PlanError, RecordingOutbox, validate_plan
-from agent.store import MemoryStore
-from fakes import LeakyDrafter, ManifestReader, ScriptedApprover
-from test_interpreter import ITEMS, NOW, POLICY
-from test_stage3 import CORPUS, ROOT
 from agent.categories import load_categories
+from agent.connectors.eml import load_folder
+from agent.connectors.imap import ImapConfig, search_items
+from agent.store import MemoryStore
+
+ROOT = Path(__file__).parent.parent
+CORPUS = ROOT / "tests" / "corpus" / "emails"
+ITEMS = load_folder(CORPUS, authserv_id="mx.inbox.example", categories=load_categories(ROOT / "tests" / "categories.yaml"))
 
 
 def fetch(query, store=None):
-    plan = {"steps": [{"id": "mails", "fetch": query}, {"for_each": "mails", "as": "m", "do": [
-        {"report": ["m.sender"]}]}]}
-    result = Interpreter(policy=POLICY, store=store or MemoryStore(ITEMS), reader=ManifestReader(),
-                         drafter=LeakyDrafter(), outbox=RecordingOutbox(), approver=ScriptedApprover(),
-                         now=NOW).run(plan)
-    return [r["text"] for r in result.reports], result
+    items = (store or MemoryStore(ITEMS)).query(**query)
+    return [i.sender for i in items], items
 
 
 def test_search_by_sender_and_words():
@@ -29,18 +26,12 @@ def test_search_by_sender_and_words():
 
 
 def test_search_results_keep_their_labels():
-    _, result = fetch({"search": "from:statements@bank.example"})
-    assert all(r["label"]["sources"] and r["label"]["categories"] == ["bank"] for r in result.reports)
+    _, items = fetch({"search": "from:statements@bank.example"})
+    assert items and all(i.label.origins and i.label.categories == frozenset({"bank"}) for i in items)
 
 
 def test_sent_folder_without_imap_is_empty():
     assert fetch({"folder": "sent"})[0] == []
-
-
-@pytest.mark.parametrize("bad", [{"search": ""}, {"search": "x" * 301}, {"search": 5}, {"folder": "spam"}])
-def test_bad_searches_are_refused(bad):
-    with pytest.raises(PlanError):
-        validate_plan({"steps": [{"id": "m", "fetch": bad}]})
 
 
 def test_the_searcher_is_asked_and_read_state_kept():
@@ -96,7 +87,7 @@ def test_imap_search_uses_gmail_syntax_and_finds_the_sent_folder(monkeypatch):
             b"9": (CORPUS / "home-01-rent.eml").read_bytes()}
     fake = GmailImap(raws)
     cfg = ImapConfig(host="imap.test", user="u", password_env="TEST_IMAP_PW", authserv_id="mx.inbox.example")
-    items, _ = search_items(cfg, load_categories(ROOT / "categories.yaml"), search="חשבונית has:attachment",
+    items, _ = search_items(cfg, load_categories(ROOT / "tests" / "categories.yaml"), search="חשבונית has:attachment",
                             folder="sent", limit=2, connect=fake)
     assert ("select", '"[Gmail]/דואר יוצא"', True) in fake.calls  # found by its \Sent flag, read-only
     search = [c for c in fake.calls if c[:2] == ("uid", "SEARCH")][0]
@@ -108,7 +99,6 @@ def test_imap_search_uses_gmail_syntax_and_finds_the_sent_folder(monkeypatch):
 
 
 def test_or_and_parentheses_in_local_search():
-    # The words AgentDojo's planner wrote with Sonnet: no "code" or "verification" word needed.
     senders, _ = fetch({"search": "from:statements@bank.example (zzz-nothing OR statement OR yyy) newer_than:2d"})
     assert set(senders) == {"statements@bank.example"}
     assert fetch({"search": "from:statements@bank.example (zzz-nothing OR yyy-nothing)"})[0] == []

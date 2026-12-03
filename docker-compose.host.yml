@@ -1,7 +1,0 @@
-# Added on top of docker-compose.single.yml when server commands are on
-# (`./hester commands on`). Gives Hester's container the socket of hostd.py,
-# the small service on the server that runs commands you approved in Telegram.
-services:
-  hester:
-    volumes:
-      - /run/hester:/run/hester

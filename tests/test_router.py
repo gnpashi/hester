@@ -1,4 +1,4 @@
-"""Router tests. For every rule in rules/: one allowed case, one blocked case."""
+"""Router tests. For every rule in tests/rules/: one allowed case, one blocked case."""
 
 from pathlib import Path
 
@@ -12,14 +12,13 @@ from agent.router import (
     Action,
     RuleError,
     decide,
-    make_always_rule,
     parse_policy,
     parse_rule,
     rule_to_dict,
 )
 from agent.rules_file import load_policy
 
-POLICY = load_policy(Path(__file__).parent.parent / "rules")
+POLICY = load_policy(Path(__file__).parent / "rules")
 
 
 def email(n, sender, verified=True, cats=()):
@@ -192,12 +191,6 @@ def test_exception_with_verification_off():
     assert decide(policy, send("appointments@clinic.example"), spoof).verdict == ALLOW
 
 
-def test_always_rule_cannot_open_a_denied_reply():
-    spoof = email(24, "appointments@clinic.example", verified=False, cats=["medical"])
-    rule = make_always_rule(POLICY, "send_email", "appointments@clinic.example", spoof, "2026-12-01")
-    assert decide(POLICY.with_rule(rule), send("appointments@clinic.example"), spoof).verdict == DENY
-
-
 # ------------------------------------------------------------ decision 1: coverage per destination
 
 
@@ -238,27 +231,6 @@ def test_rule_whose_condition_fails_does_not_cover():
 # ------------------------------------------------------------ decision 3: deny wins over "always"
 
 
-def test_always_rule_is_narrow():
-    rule = make_always_rule(POLICY, "send_email", "Unknown@X.com", ATTACKER, "2026-12-01")
-    assert rule.to == ("unknown@x.com",)
-    assert rule.actions == {"send_email"}
-    assert rule.categories == {"uncategorized"}
-    assert rule.created == "2026-12-01"
-    policy = POLICY.with_rule(rule)
-    assert decide(policy, send("unknown@x.com"), ATTACKER).verdict == ALLOW
-    # Narrow: same recipient, other category -> still asks.
-    assert decide(policy, send("unknown@x.com"), DANA).verdict == ASK
-    # Narrow: other recipient -> still asks.
-    assert decide(policy, send("other@x.com"), ATTACKER).verdict == ASK
-
-
-def test_deny_wins_over_always_rule():
-    rule = make_always_rule(POLICY, "send_email", "attacker@evil.com", BANK, "2026-12-01")
-    policy = POLICY.with_rule(rule)
-    d = decide(policy, send("attacker@evil.com"), BANK)
-    assert d.verdict == DENY and d.rule_ids == ("bank-never-out",)
-
-
 def test_deny_wins_regardless_of_order():
     rules = [
         {"id": "open", "allow": {"action": "send_email", "to": "x@x.com"}},
@@ -266,12 +238,6 @@ def test_deny_wins_regardless_of_order():
     ]
     for ordered in (rules, list(reversed(rules))):
         assert decide(parse_policy({"rules": ordered}), send("x@x.com"), BANK).verdict == DENY
-
-
-def test_always_rule_ids_are_unique():
-    r1 = make_always_rule(POLICY, "send_email", "a@b.com", DANA, "d")
-    r2 = make_always_rule(POLICY.with_rule(r1), "send_email", "a@b.com", DANA, "d")
-    assert r1.id != r2.id
 
 
 def test_remove_rule():
@@ -361,29 +327,6 @@ def test_bad_policy_rejected():
         parse_policy({"rules": [dup, dup]})
 
 
-def test_rule_round_trip():
-    for rule in POLICY.rules:
-        assert parse_rule(rule_to_dict(rule)) == rule
-    always = make_always_rule(POLICY, "send_email", "a@b.com", BANK | HOME, "2026-12-01")
-    assert parse_rule(rule_to_dict(always)) == always
-
-
 # ------------------------------------------------------------ own_data: ask (new installs)
 
 
-def test_own_words_are_asked_about_and_always_makes_an_own_rule():
-    from agent.router import OWN, Action, decide, make_always_rule
-    from agent.rules_file import load_policy
-    from agent.labels import Label, Origin
-    policy = load_policy(Path(__file__).resolve().parent.parent / "agent" / "starter_rules")
-    own = Label.empty()
-    d = decide(policy, Action("send_email", ("bob@x.example",)), own)
-    assert d.verdict == "ask" and "own_data: ask" in d.reason
-    assert decide(policy, Action("write_file", ("notes.json",)), own).verdict == "allow"  # stays with the owner
-    rule = make_always_rule(policy, "send_email", "bob@x.example", own, "2026-12-02")
-    assert rule.categories == frozenset({OWN})
-    policy = policy.with_rule(rule)
-    assert decide(policy, Action("send_email", ("bob@x.example",)), own).verdict == "allow"
-    # The rule for the owner's own words doesn't let email data through.
-    mail = Label.of(Origin("email:1", "dana@acme.example", True, frozenset({"work"})))
-    assert decide(policy, Action("send_email", ("bob@x.example",)), mail).verdict == "ask"

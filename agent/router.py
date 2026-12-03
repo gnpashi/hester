@@ -39,13 +39,15 @@ UNCATEGORIZED = "uncategorized"
 ORIGIN_SENDER = "$origin.sender"
 ORIGIN = "$origin"
 
-# action kind -> the rule field that names its destination
+# action kind -> the rule field that names its destination. Apps use only
+# share and app_write; the other kinds came from the earlier chat agent and are
+# still accepted, so rules files written for it keep loading.
 DESTINATION_FIELD = {
     "send_email": "to",
     "write_app": "app",
     "http_request": "host",
     "label": "tag",  # optional in rules: no `tag` = any tag
-    "run_command": None,  # a command on the owner's server: always asked, see interpreter
+    "run_command": None,  # a command on the owner's server
     "server_task": None,  # a task for the server agent: each of its commands is asked
     "write_file": None,  # a file in the agent's own folder; the name is a constant from the owner
     "save": None,  # a record in the owner's store; it keeps the label of what was saved
@@ -256,37 +258,6 @@ def _normalize_target(kind: str, target: str) -> str:
     if DESTINATION_FIELD[kind] is None:
         return target.strip()  # an email id: kept exactly
     return target.strip().lower()
-
-
-# ---------------------------------------------------- "approve always" rules
-
-
-def make_always_rule(policy: Policy, kind: str, target: str, label: Label, created: str) -> Rule:
-    """The narrowest allow rule that covers exactly this case: this action, this
-    one destination, these categories. It is added after any deny rules are
-    already in place, and deny still wins over it."""
-    target = _normalize_target(kind, target)
-    base = re.sub(r"[^a-z0-9]+", "-", f"always-{kind}" + ("" if DESTINATION_FIELD[kind] is None else f"-{target}")
-                  .lower()).strip("-")
-    rule_id, n = base, 2
-    existing = {r.id for r in policy.rules}
-    while rule_id in existing:
-        rule_id, n = f"{base}-{n}", n + 1
-    dest_field = DESTINATION_FIELD[kind]
-    dest = {dest_field: (target,)} if dest_field else {}
-    # A mailbox action decided from the email alone stays limited to that;
-    # one decided from other emails too is what the owner approved, so it
-    # is allowed as it was asked.
-    data_from = ORIGIN if kind in MAILBOX_ACTIONS and len(label.sources) == 1 else None
-    return Rule(
-        id=rule_id,
-        effect=ALLOW,
-        actions=frozenset({kind}),
-        categories=effective_categories(label) or frozenset({OWN}),  # own words: only own words
-        data_from=data_from,
-        created=created,
-        **dest,
-    )
 
 
 # ------------------------------------------------------------------- parsing

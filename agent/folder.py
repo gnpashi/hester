@@ -1,16 +1,19 @@
-"""One person's Hester folder: its settings, its secrets and its Telegram chat.
+"""The data folder's settings and secrets, and the checks the website runs
+before saving them (mail login, AI keys).
 
-    config.yaml rules/ categories.yaml .env state.sqlite flows.jsonl
+    config.yaml rules/ categories.yaml .env records.sqlite flows.jsonl
 
-Used by the setup wizard (agent/wizard.py). Secrets are written to .env and
-never read back for display.
+Secrets are written to .env and never read back for display.
 """
 
 from __future__ import annotations
 
 import imaplib
+import json
 import os
 import re
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,8 +21,7 @@ import yaml
 
 from . import dotenv
 
-SECRET_KEYS = ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AGENT_IMAP_PASSWORD",
-               "TELEGRAM_BOT_TOKEN")
+SECRET_KEYS = ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AGENT_IMAP_PASSWORD")
 MODELS = ("anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-haiku-5.5")
 PROVIDERS = ("openrouter", "anthropic", "openai", "ollama")
 
@@ -36,9 +38,6 @@ class Settings:
     provider: str = "openrouter"
     base_url: str | None = None  # ollama
     days: int = 7
-    timeout_seconds: int = 300
-    max_per_hour: int = 10
-    mailbox_actions: bool = True
 
     def check(self) -> None:
         if not re.fullmatch(r"[^@\s\"']+@[^@\s\"']+\.[A-Za-z]{2,}", self.email or ""):
@@ -49,10 +48,8 @@ class Settings:
             raise FolderError("Unknown model")
         if not re.fullmatch(r"[\w.:/@-]{1,120}", self.model or ""):
             raise FolderError("A model name has no spaces")
-        for name, value, lo, hi in (("Days", self.days, 1, 60), ("Approval timeout", self.timeout_seconds, 30, 3600),
-                                    ("Questions per hour", self.max_per_hour, 1, 100)):
-            if not lo <= value <= hi:
-                raise FolderError(f"{name}: between {lo} and {hi}")
+        if not 1 <= self.days <= 60:
+            raise FolderError("Days: between 1 and 60")
 
 
 @dataclass
@@ -82,28 +79,13 @@ class Folder:
             provider=cfg.get("models", {}).get("provider", "openrouter"),
             base_url=cfg.get("models", {}).get("base_url"),
             days=int(cfg.get("source", {}).get("days", 7)),
-            timeout_seconds=int(cfg.get("approvals", {}).get("timeout_seconds", 300)),
-            max_per_hour=int(cfg.get("approvals", {}).get("max_per_hour", 10)),
-            mailbox_actions="mailbox_actions" in cfg,
         )
 
     def save_settings(self, s: Settings) -> None:
         s.check()
         cfg = self.config()
-        # The mailbox-actions block is kept aside when switched off, so it comes back as it was.
-        if s.mailbox_actions and "mailbox_actions" not in cfg:
-            host = cfg.get("source", {}).get("host", "imap.gmail.com")
-            cfg["mailbox_actions"] = cfg.pop("_mailbox_actions_off", None) or {
-                "type": "imap", "host": host, "password_env": "AGENT_IMAP_PASSWORD", "mailbox": "INBOX",
-                "archive_to": "auto", "trash_to": "auto", "labels": "gmail" if host == "imap.gmail.com" else "keywords"}
-        elif not s.mailbox_actions and "mailbox_actions" in cfg:
-            cfg["_mailbox_actions_off"] = cfg.pop("mailbox_actions")
-        for block in ("source", "outbox", "mailbox_actions"):
-            if block in cfg:
-                cfg[block]["user"] = s.email
-        cfg["outbox"]["sender"] = s.email
+        cfg.setdefault("source", {})["user"] = s.email
         cfg["source"]["days"] = s.days
-        cfg.setdefault("approvals", {}).update(timeout_seconds=s.timeout_seconds, max_per_hour=s.max_per_hour)
         models = cfg.setdefault("models", {})
         models["model"] = s.model
         models["provider"] = s.provider
@@ -111,14 +93,6 @@ class Folder:
             models["base_url"] = s.base_url
         else:
             models.pop("base_url", None)
-        self.write_config(cfg)
-
-    def chat_id(self) -> int:
-        return int(self.config().get("approvals", {}).get("chat_id") or 0)
-
-    def set_chat_id(self, chat_id: int) -> None:
-        cfg = self.config()
-        cfg.setdefault("approvals", {})["chat_id"] = int(chat_id)
         self.write_config(cfg)
 
     # ------------------------------------------------------------ secrets
@@ -153,7 +127,7 @@ class Folder:
         tmp.replace(path)
 
     def secret(self, key: str) -> str:
-        """For server-side calls only (Telegram setup). Never show it."""
+        """For server-side calls only. Never show it."""
         return self._env().get(key, "")
 
 
@@ -225,14 +199,66 @@ def detect_authserv(host: str, email: str, password: str, *, connect=imaplib.IMA
     return None
 
 
-def find_start_chat(call, code: str) -> tuple[int, str] | None:
-    """The chat that sent "/start <code>" to the bot (from the t.me link with
-    the code). Only that person can be the owner: someone else who just wrote
-    to the bot does not have the code."""
-    found = None
-    for update in call("getUpdates", {"timeout": 0, "allowed_updates": ["message"]}):
-        msg = update.get("message") or {}
-        chat = msg.get("chat") or {}
-        if chat.get("type", "private") == "private" and (msg.get("text") or "").strip() == f"/start {code}":
-            found = (chat["id"], chat.get("first_name") or chat.get("username") or "")
-    return found
+def set_mail_server(one: Folder, provider: str, host: str | None) -> None:
+    """A new address may be at another provider: point the mailbox at its
+    server. The sender check (authserv) is the provider's, or found again from
+    the mail once the password is checked."""
+    from .setup import MAIL_PROVIDERS
+    preset = MAIL_PROVIDERS[provider]
+    cfg = one.config()
+    cfg["source"]["host"] = host or preset["host"]
+    cfg["source"]["authserv_id"] = preset["authserv"] or "unknown.invalid"
+    one.write_config(cfg)
+
+
+def set_authserv(one: Folder, found: str | None) -> None:
+    """Which server's word to trust on whether a sender is real (see
+    agent/connectors/eml.py). If it can't be found, no sender counts as
+    verified: safe, with more warnings."""
+    cfg = one.config()
+    cfg["source"]["authserv_id"] = found or "unknown.invalid"
+    one.write_config(cfg)
+
+
+# ------------------------------------------------------------------ AI keys (only for mail_read)
+
+def _get(url: str, headers: dict) -> str | None:
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            json.loads(resp.read())
+        return None
+    except urllib.error.HTTPError as e:
+        return "The key wasn't accepted." if e.code in (401, 403) else f"It answered {e.code}."
+    except (OSError, ValueError) as e:
+        return f"Couldn't reach it ({type(e).__name__})."
+
+
+def check_anthropic(key: str) -> str | None:
+    try:
+        import anthropic
+    except ImportError:
+        return "The anthropic package is missing (pip install anthropic)."
+    try:
+        anthropic.Anthropic(api_key=key, timeout=20).models.list(limit=1)
+        return None
+    except anthropic.AuthenticationError:
+        return "Anthropic didn't accept this key."
+    except Exception as e:  # network errors and the like
+        return f"Couldn't reach Anthropic ({type(e).__name__})."
+
+
+def check_openai(key: str) -> str | None:
+    return _get("https://api.openai.com/v1/models", {"Authorization": f"Bearer {key}"})
+
+
+def check_openrouter(key: str) -> str | None:
+    req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            json.loads(resp.read())
+        return None
+    except urllib.error.HTTPError as e:
+        return "OpenRouter didn't accept this key." if e.code in (401, 403) else f"OpenRouter answered {e.code}."
+    except (OSError, ValueError) as e:
+        return f"Couldn't reach OpenRouter ({type(e).__name__})."

@@ -1,29 +1,10 @@
-# Your rules. Anything they don't allow is asked about on Telegram first.
-# All files in this folder are loaded together, and a deny rule in any file
-# wins over an allow rule in any other.
+# Your rules. All files in this folder are loaded together, and a deny rule in
+# any file wins over an allow rule in any other.
 #
-# The easy way to add rules: press "Always approve" on a question. That writes
-# a narrow rule (this action, this destination, this kind of data) to auto.yaml.
+# You don't need to write rules by hand: what each app may see and change is
+# set on the website (apps.yaml in this folder is written there). Anything no
+# rule allows is held back, and the app's request waits on the website.
 
-default: ask        # ask | deny: what happens to anything no rule allows.
-own_data: ask       # ask: even what you write yourself is asked about before it
-                    # is sent. Change to "allow" once you trust Hester.
+default: ask        # ask | deny: ask = show an app's request on the website.
 
-rules:
-  # Examples: remove the # in front of a rule to turn it on.
-  #
-  # Replies to whoever wrote, using only that email, when the sender is verified:
-  # - id: reply-to-sender
-  #   allow:
-  #     action: send_email
-  #     to: "$origin.sender"
-  #     data_from: "$origin"
-  #   require:
-  #     sender_verified: true
-  #
-  # Anything to yourself (deny rules still win, e.g. bank and medical mail):
-  # - id: anything-to-me
-  #   allow:
-  #     action: send_email
-  #     to: [you@example.com]
-  #     categories: [own, work, personal, home, shopping, newsletter, uncategorized]
+rules: []

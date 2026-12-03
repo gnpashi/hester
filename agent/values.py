@@ -1,4 +1,4 @@
-"""Labeled values: every piece of data the interpreter handles carries a Label.
+"""Labeled values: a piece of data with the Label of where it came from.
 
 A Value holds plain data (str, bool, int, None), a list of Values, or a dict
 of Values. A container's own label applies to everything read out of it, so
@@ -38,30 +38,6 @@ def deep_label(value: Value) -> Label:
     elif isinstance(value.data, dict):
         label = Label.union(label, *(deep_label(v) for v in value.data.values()))
     return label
-
-
-def item_value(item: Item) -> Value:
-    """Expose an Item's fields to plans. Every field carries the item's label."""
-    lab = item.label
-
-    def v(x: Any) -> Value:
-        return Value(x, lab)
-
-    fields = {
-        "id": v(item.id),
-        "sender": v(item.sender),
-        "display_name": v(item.display_name),
-        "subject": v(item.subject),
-        "date": v(item.date.isoformat() if item.date else None),
-        "body": v(item.body),
-        "to": v([v(a) for a in item.to]),
-        "cc": v([v(a) for a in item.cc]),
-        "reply_to": v([v(a) for a in item.reply_to]),
-        "attachments": v(
-            [v({"filename": v(a.filename), "text": v(a.text)}) for a in item.attachments]
-        ),
-    }
-    return Value(fields, lab, item)
 
 
 def render(value: Value) -> str:

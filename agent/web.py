@@ -32,7 +32,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urlparse
 
 from .access import Access
-from .mcp import MAIL, MAX_BODY, Clients, Gate, ToolError, mcp_post
+from .mcp import MAIL, Clients, Gate, ToolError, mcp_post
 
 COOKIE = "hester_session"
 MAX_FORM = 20_000
@@ -51,8 +51,8 @@ class Home:
         self.access = Access(self.folder / "access.sqlite")
         self.clients = Clients(self.folder)
         self.now = now
-        from .folder import check_gmail, check_imap, detect_authserv
-        from .wizard import check_anthropic, check_openai, check_openrouter
+        from .folder import (check_anthropic, check_gmail, check_imap, check_openai, check_openrouter,
+                             detect_authserv)
         self.checks = {"gmail": check_gmail, "imap": check_imap, "authserv": detect_authserv,
                        "openrouter": check_openrouter, "anthropic": check_anthropic, "openai": check_openai,
                        **(checks or {})}
@@ -63,7 +63,7 @@ class Home:
     def cfg(self) -> dict | None:
         if not (self.folder / "config.yaml").is_file():
             return None
-        from .app import load_config
+        from .config import load_config
         from . import dotenv
         dotenv.load(self.folder / ".env")
         return load_config(str(self.folder / "config.yaml"))
@@ -78,28 +78,28 @@ class Home:
         return cfg
 
     def _policy(self):
-        from .app import rules_path
+        from .config import rules_path
         from .rules_file import load_policy
         return load_policy(rules_path(self._need()))
 
     def records(self):
-        from .app import records_for
+        from .config import records_for
         return records_for(self._need())
 
     def rules_dir(self) -> Path:
-        from .app import rules_path
+        from .config import rules_path
         return rules_path(self._need())
 
     def _mail_search(self, search=None, since=None, limit=200, folder="inbox"):
-        from .app import build
-        _, store, *_ = build(self._need(), interactive=False, fetch_mail=False)
+        from .config import mail_store
+        store = mail_store(self._need())
         if store.searcher is not None:
             items, _ = store.searcher(search=search, folder=folder, since=since, until=None, limit=limit)
             return items
         return store.query(search=search, since=since, limit=limit)
 
     def _log(self, entry: dict) -> None:
-        from .app import log_path
+        from .config import log_path
         from .log import write_share
         write_share(log_path(self._need()), entry, self.now())
 
@@ -635,7 +635,7 @@ class Site:
     def _save_mail(self, email, password, provider, host, tz) -> None:
         from .folder import Folder
         from .setup import MAIL_PROVIDERS, init_folder
-        from .wizard import _set_authserv, _set_mail_server
+        from .folder import set_authserv, set_mail_server
         h = self.home
         one = Folder(h.folder)
         if not (h.folder / "config.yaml").exists():
@@ -644,12 +644,11 @@ class Site:
             s = one.settings()
             s.email = email
             one.save_settings(s)
-            _set_mail_server(one, provider, host)
+            set_mail_server(one, provider, host)
         one.set_secrets({"AGENT_IMAP_PASSWORD": password})
         os.environ["AGENT_IMAP_PASSWORD"] = password
         if not MAIL_PROVIDERS[provider]["authserv"]:
-            _set_authserv(one, h.checks["authserv"](host or MAIL_PROVIDERS[provider]["host"], email, password),
-                          lambda *a: None)
+            set_authserv(one, h.checks["authserv"](host or MAIL_PROVIDERS[provider]["host"], email, password))
         if tz:
             try:
                 from zoneinfo import ZoneInfo
@@ -948,7 +947,7 @@ class Site:
 
     def _activity(self) -> str:
         from . import log as flowlog
-        from .app import log_path
+        from .config import log_path
         entries = [x for x in flowlog.read(log_path(self.home.cfg())) if x.get("type") == "share"][-100:][::-1]
         rows = "".join(
             f"<tr><td>{e(x['ts'][:16].replace('T', ' '))}</td><td>{e(x['client'])}</td><td>{e(x['tool'])}</td>"

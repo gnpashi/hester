@@ -7,7 +7,6 @@ dependencies = ["pyyaml", "anthropic>=2,<3", "tzdata", "cryptography>=44"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
-bench = ["agentdojo"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

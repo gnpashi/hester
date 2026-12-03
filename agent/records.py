@@ -25,9 +25,19 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from .files import _origin_from_dict, _origin_to_dict
 from .labels import Label, Origin
 from .values import Value
+
+
+def _origin_to_dict(o: Origin) -> dict:
+    return {"source": o.source, "sender": o.sender, "sender_verified": o.sender_verified,
+            "categories": sorted(o.categories), "trust": o.trust}
+
+
+def _origin_from_dict(d: dict) -> Origin:
+    return Origin(d["source"], d.get("sender"), bool(d.get("sender_verified")),
+                  frozenset(d.get("categories") or ()), d.get("trust", "untrusted"))
+
 
 TYPES = ("text", "number", "bool", "date", "datetime", "list")
 MAX_TEXT = 5000

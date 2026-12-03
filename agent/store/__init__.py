@@ -1,12 +1,9 @@
-"""Item store: the items of this run, in memory. What earlier runs saw is
-remembered in agent/state.py.
+"""Mail search for apps: the real mailbox through a searcher (IMAP, Gmail's
+own search on Gmail), or items in memory (the test corpus).
 
-Queries filter on metadata (date, read state, sender, category) and, with
-`search`, on content too (Gmail's search on Gmail, see connectors/imap.py).
-Content search does not let the planner learn what an email says: the only
-way to use a result is to iterate over it, and everything done inside that
-loop carries the email's label (the pc label), so the router sees it.
-`folder` reaches sent mail and all mail, beyond the inbox window of the run.
+Queries filter on metadata (date, sender, category) and, with `search`, on
+content too. Every item keeps its label, so the router decides what an app
+may get. `folder` reaches sent mail and all mail.
 """
 
 from __future__ import annotations
@@ -18,8 +15,6 @@ from datetime import datetime
 
 from ..connectors.eml import Item
 
-QUERY_KEYS = frozenset({"source", "since", "until", "unread", "new", "sender", "category", "limit", "ids",
-                        "search", "folder"})
 FOLDERS = ("inbox", "sent", "all")
 MAX_SEARCH = 300
 

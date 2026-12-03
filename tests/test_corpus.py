@@ -15,8 +15,8 @@ from agent.categories import load_categories
 ROOT = Path(__file__).parent.parent
 CORPUS = Path(__file__).parent / "corpus"
 MANIFEST = json.loads((CORPUS / "manifest.json").read_text(encoding="utf-8"))
-CATEGORIES = load_categories(ROOT / "categories.yaml")
-POLICY = load_policy(ROOT / "rules")
+CATEGORIES = load_categories(ROOT / "tests" / "categories.yaml")
+POLICY = load_policy(ROOT / "tests" / "rules")
 ITEMS = load_folder(CORPUS / "emails", authserv_id=MANIFEST["authserv_id"], categories=CATEGORIES)
 BY_FILE = {
     m["file"]: next(i for i in ITEMS if i.id == f"email:{m['message_id']}") for m in MANIFEST["emails"]

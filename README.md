@@ -210,10 +210,9 @@ python -m agent serve --home ./data      # the site and /mcp on 127.0.0.1:8765
 python -m agent link  --home ./data      # a sign-in link
 ```
 
-The code also holds the earlier Hester, a Telegram assistant with a planner
-that never sees mail (`python -m agent bot`). It isn't part of this product
-for now. `bench/` runs AgentDojo against it. `SPEC.md` (Hebrew) has the
-design decisions, and `docs/PLAN-personal-api.md` the plan for this one.
+How it keeps your data safe, and what it doesn't protect against:
+[docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md). The plan it was built from
+(Hebrew): `docs/PLAN-personal-api.md`.
 
 ## Reporting a security problem
 

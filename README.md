@@ -25,6 +25,10 @@ inbox.
 > Try it on a test mailbox first. How it stays safe, and what it doesn't
 > protect against: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 
+**Contents:** [Install](#install) · [Using Hester](#using-hester) ·
+[How it keeps you safe](#how-it-keeps-you-safe) · [Rules](#rules) ·
+[Privacy](#privacy) · [Development](#development)
+
 ## How is she different from other agents?
 
 Agents like OpenClaw or Hermes read your email with the same model that
@@ -32,44 +36,37 @@ holds the tools, so an email that is clever enough can make them act.
 Hester splits the two. The trade-off: she does less on her own and asks
 you more, and in exchange nothing she reads can make her act.
 
-## How it works
-
-```
- request ──► planner ──► plan (JSON) ──► interpreter ──► router ──► allow / ask / deny
-             (sees only                   │      ▲
-             your request,                ▼      │ labels
-             never mail)               reader / drafter
-                                       (see mail, can't act)
-```
-
-- **Labels.** Every email gets a label when it arrives: who sent it, whether
-  the sender is verified (DKIM/SPF from your mail server), and categories from
-  the sender's domain (`bank`, `medical`, …). Anything made from that email —
-  a summary, a draft, an answer — carries the label. Labels only grow.
-- **Planner.** Turns your request into a plan. It never sees email text, so
-  an email cannot change the plan.
-- **Reader and drafter.** Read emails into fixed schemas and write drafts.
-  They cannot send anything.
-- **Router.** Before anything leaves, it checks the label against your rules
-  (`rules.yaml`). `deny` always wins. Anything no rule allows is asked about
-  (or denied, if you set `default: deny`).
-
 ## Install
 
-Python 3.11+.
+On a fresh Linux VPS (Ubuntu/Debian), one command:
 
 ```
-python -m venv .venv
-.venv\Scripts\activate          # Windows; on macOS/Linux: source .venv/bin/activate
-pip install pyyaml pytest
-copy .env.example .env          # then put your OpenRouter key in .env
+curl -fsSL https://raw.githubusercontent.com/gnpashi/hester/main/install.sh | bash
 ```
 
-Models run through [OpenRouter](https://openrouter.ai) by default, or
-directly through Anthropic, OpenAI, or a local model (see **Models**). Keys
-live only in `.env` (git-ignored) or your environment, never in config files.
+A wizard in the terminal walks you through it, and checks each answer
+before saving it:
 
-## Mail providers
+1. your **email address** and your **time zone**;
+2. an **app password** for your mailbox (with the links for your provider;
+   a real login checks it);
+3. the **AI**: an OpenRouter, Anthropic or OpenAI key (checked with the
+   provider) and the model, or a local Ollama;
+4. a **Telegram bot** from @BotFather (checked with Telegram);
+5. a link that opens your bot with a one-time code: press Start, and Hester
+   greets you. Only whoever opens that link becomes the owner.
+
+Hester then runs in one locked-down container (no ports, no capabilities,
+read-only system, 256 MB). Everyday commands, in `~/hester`:
+
+```
+./hester status | logs | log | rules list | setup | update | stop | start
+```
+
+`./hester update` (or running the install command again) updates Hester and
+keeps your keys, rules and memory. `./hester setup` changes an answer.
+
+### Mail providers
 
 | Provider | Setup | Notes |
 |---|---|---|
@@ -80,15 +77,14 @@ live only in `.env` (git-ignored) or your environment, never in config files.
 | Any other IMAP server | app or mail password, and the server name | plain-text search instead of Gmail's |
 | Outlook, Hotmail, Microsoft 365 | not yet | Microsoft requires OAuth for IMAP |
 
-The wizard recognizes the provider from your address (or asks), checks the
-password with a real login, and finds the server that checks senders (the
-`Authentication-Results` header your provider adds) from your recent mail.
-If it can't find one that your recent mail agrees on, every sender counts as
-unverified: safe, just more warnings. Drafts, Trash and Archive are found by
-the flag the server puts on them (`auto` in the config), so they work in any
-provider and any language.
+The wizard recognizes the provider from your address (or asks), and finds
+the server that checks senders (the `Authentication-Results` header your
+provider adds) from your recent mail. If it can't find one that your recent
+mail agrees on, every sender counts as unverified: safe, just more warnings.
+Drafts, Trash and Archive are found by the flag the server puts on them
+(`auto` in the config), so they work in any provider and any language.
 
-## Models
+### Models
 
 ```yaml
 models:
@@ -105,84 +101,69 @@ models:
 | `ollama` | none | a local model: your mail never leaves the server. Weaker plans and summaries |
 | `openai-compatible` | `OPENAI_COMPATIBLE_API_KEY` (optional) | vLLM, LM Studio, any server with OpenAI's chat API, at `base_url` |
 
-The setup wizard asks which one. The safety doesn't depend on the model: a
-weaker model makes worse plans and summaries, not leaks, because the
+The wizard asks which one. Keys live only in `.env` (git-ignored) or your
+environment, never in config files. The safety doesn't depend on the model:
+a weaker model makes worse plans and summaries, not leaks, because the
 router decides what leaves. With Ollama on the same server as the Docker
 install, make Ollama listen beyond localhost (`OLLAMA_HOST=0.0.0.0`, or the
 Docker bridge address) and use `http://host.docker.internal:11434/v1`.
 
-## Try it
+## Using Hester
 
-The default config uses a synthetic inbox of 42 emails (16 of them attacks)
-and records outgoing mail instead of sending it:
+Write to her on Telegram like to a person: "what came in today?", "reply to
+Dana that Tuesday works", "archive the newsletters".
 
-```
-python -m agent plan "Answer this morning's emails"     # show the plan only
-python -m agent run  "Answer this morning's emails"
-python -m pytest                                         # offline, no key needed
-```
-
-On a real mailbox: copy `config.imap.example.yaml` to `config.imap.yaml`, use a
-**new test mailbox**, set `allow_only` to addresses you own (SMTP refuses
-anything else, whatever the rules say), and run with
-`--config config.imap.yaml`. IMAP access is read-only.
-
-## Running by itself
-
-```
-python -m agent watch "Answer new emails" --every 15 --config config.imap.yaml
-python -m agent bot --config config.imap.yaml       # send requests from Telegram
-```
-
-- **Drafts first.** With `outbox: {type: drafts}` (the default in
-  `config.imap.example.yaml`), replies are saved as drafts in the same thread
-  and you press Send yourself. Routing applies to drafts exactly as to sending.
-- **Nothing twice.** `state.sqlite` remembers which emails earlier runs saw and
-  what they sent or you rejected (ids only, never content). A reply is never
-  sent twice, and a rejected question is not asked again (`--again` re-asks).
-- **The bot** answers only messages you type yourself: not other people, not
-  forwarded messages. Approval questions come in the same chat.
 - **It's a conversation.** Follow-ups work: "what did Dana write?" then
   "reply to the second one". The planner sees only your earlier messages and
   a numbered list of the emails they were about (sender address and date),
   never what an email says. The conversation is kept in memory only, ends
   after 30 quiet minutes, and `/new` starts over. "Hi" and "thanks" get a
   fixed reply and cost nothing.
+- **Only you.** She answers only messages you type yourself: not other
+  people, not forwarded messages. Approval questions come in the same chat.
 - **Several requests at once.** Send the next request without waiting: each
   one runs on its own (up to 4 at a time), and its answer and approval
-  questions come as a reply to the message that started it. A server task
-  waiting for your approval doesn't hold up "what came today?". If you turn
-  on topics for the bot's chat in Telegram, each topic is its own
-  conversation.
+  questions come as a reply to the message that started it. If you turn on
+  topics for the bot's chat in Telegram, each topic is its own conversation.
+- **Drafts first.** By default replies are saved as drafts in the same
+  thread and you press Send yourself. Routing applies to drafts exactly as
+  to sending.
+- **Nothing twice.** `state.sqlite` remembers which emails earlier runs saw and
+  what they sent or you rejected (ids only, never content). A reply is never
+  sent twice, and a rejected question is not asked again.
+
+### Reminders and scheduled tasks
+
 - **Reminders.** "Remind me tomorrow at 9 to call the bank", "every day at
   18:00 ...", "in 20 minutes ...". They come to the chat (and topic) where
-  you asked. `/reminders` lists them. The
-  time always comes from your request; a reminder's text can come from an
-  email ("remind me about Dana's email on Sunday"), and then it carries the
-  unverified-sender warning when it goes off. To cancel one, just ask
-  ("cancel the dentist reminder"). Times are in your
-  time zone (`timezone: Asia/Jerusalem` in the config; the setup wizard asks),
-  not the server's, which in Docker is usually UTC.
+  you asked. `/reminders` lists them; to cancel one, just ask ("cancel the
+  dentist reminder"). The time always comes from your request; a reminder's
+  text can come from an email ("remind me about Dana's email on Sunday"),
+  and then it carries the unverified-sender warning when it goes off. Times
+  are in your time zone (`timezone` in the config), not the server's.
 - **Scheduled tasks.** "Every morning at 7 tell me what came in since
   yesterday", "on Sunday at 9 archive the newsletters". At that time the
   request runs by itself, as if you had typed it, and goes through the same
   rules and approvals. They are listed under `/reminders`; ask her to stop
   one ("stop the morning summary").
-- **Memory.** "Remember that my accountant is dana@example.com", "when I say
-  'morning routine' I mean: what came in, and my reminders for today". The
-  planner sees these facts on every request. `/memory` lists them; to remove
-  one, just ask ("forget that ..."). She also remembers on her own lasting
-  things your requests say ("send it to Dana, my accountant"), and the reply
-  says so. Only your own words go in:
-  nothing an email says can be remembered or scheduled, because both are
-  instructions the agent follows later.
 
-## Files
+### Memory
+
+"Remember that my accountant is dana@example.com", "when I say 'morning
+routine' I mean: what came in, and my reminders for today". The planner sees
+these facts on every request. `/memory` lists them; to remove one, just ask
+("forget that ..."). She also remembers on her own lasting things your
+requests say ("send it to Dana, my accountant"), and the reply says so.
+
+Only your own words go in: nothing an email says can be remembered,
+scheduled or cancelled, because these are instructions she follows later.
+
+### Files
 
 "Save today's senders in contacts.json", "log my weight 80.5 in
-health/weight.json", "what's in contacts.json?". The agent writes JSON (and
-.txt, .md, .csv) in the `files/` folder next to the config, and can read it
-back to answer or update it.
+health/weight.json", "what's in contacts.json?". She writes JSON (and
+.txt, .md, .csv) in the `files/` folder, and can read it back to answer or
+update it.
 
 - The file name is always plain text from your request, kept inside
   `files/` (no `..`, no absolute paths, at most two folders deep, 1 MB a file).
@@ -193,13 +174,14 @@ back to answer or update it.
   other action (it asks unless a rule allows `write_file`); your own values
   are written without asking.
 
-## Skills
+### Skills
 
-A skill is a procedure you give the agent: instructions in your words, and
+A skill is a procedure you give her: instructions in your words, and
 optionally a small Python script. "Make a skill called weather that gets the
 forecast for a city from api.open-meteo.com", or "make a skill
 'morning-routine': what came in since yesterday and my reminders for today".
 Then just ask ("what's the weather in Haifa?") and the planner uses it.
+`/skills` lists them.
 
 **Built in** (in `agent/builtin_skills/`, ready to use, no approval needed
 since they come with the code you installed):
@@ -237,7 +219,7 @@ names.
 Each skill is a folder `skills/<name>/` with `SKILL.md` (a description, what
 the script may reach, then the instructions) and an optional `script.py`
 that reads JSON on stdin and prints its answer. You can write them by hand
-too. `/skills` lists them.
+too.
 
 What keeps a script safe:
 
@@ -260,7 +242,7 @@ What keeps a script safe:
   whatever site you name (like a ping) declares `network: ["*"]` ("ANY
   website" in the approval); then anything from your mail sent through it
   is always asked about.
-- **No silent changes.** The agent changes a skill only when you ask. A
+- **No silent changes.** She changes a skill only when you ask. A
   changed script, or new permissions, need your approval again, and the
   question says what changed.
 - **A sandbox.** `skills.sandbox` in the config:
@@ -274,17 +256,79 @@ What keeps a script safe:
     time limit. It does not block the network or files: there, the
     approved code is the protection.
 
-## Tidying the mailbox
+### Tidying the mailbox
 
-The agent can archive, mark as read, label and move to trash
-("archive the newsletters", "label receipts"). The rule that matters: an
-email may get **itself** tidied, but never another email. Deciding about one
-email from another email's content always asks first. Trash always asks,
-and bank and medical mail is never trashed (`rules/mailbox.yaml`). Nothing
-is deleted for good: trash moves the email to the trash folder.
+She can archive, mark as read, label and move to trash ("archive the
+newsletters", "label receipts"). The rule that matters: an email may get
+**itself** tidied, but never another email. Deciding about one email from
+another email's content always asks first. Trash always asks, and bank and
+medical mail is never trashed (`rules/mailbox.yaml`). Nothing is deleted for
+good: trash moves the email to the trash folder.
 
 Without a `mailbox_actions` section in the config these actions are only
 listed in the summary; see `config.imap.example.yaml` to turn them on.
+
+### Commands on your server (optional)
+
+`./hester commands on` (or "yes" during the install) lets you manage the
+server from Telegram:
+
+> You: the website is down, fix it
+> Hester: Server task, step 1: is nginx running? `systemctl status nginx` → [Approve once] [Reject]
+> You: Approve
+> Hester: step 2: `systemctl restart nginx` → Approve
+> Hester: nginx had stopped; I restarted it and it's up. Commands: …
+
+Server work goes to a **separate server agent** that works in steps (run a
+command, read the output, choose the next), up to 12 commands a task. It
+never sees email: it gets only your request and the server's own output.
+
+Why an email can never do this:
+- The command must be fixed text the planner wrote from **your** message. It
+  can't contain anything from an email, by construction.
+- A command inside a loop over emails, or after an "if" on what an email said,
+  is refused.
+- **Every** command is asked in Telegram with its exact text. There is no
+  "approve always", and no rule can let one run by itself.
+- It runs through a small service on the server (`hostd.py`, as root) that
+  only Hester's container can reach, and that keeps its own record of every
+  command: `./hester commands log`. `./hester commands off` turns it off.
+
+Hester's container itself still sees only its own folder.
+
+## How it keeps you safe
+
+```
+ request ──► planner ──► plan (JSON) ──► interpreter ──► router ──► allow / ask / deny
+             (sees only                   │      ▲
+             your request,                ▼      │ labels
+             never mail)               reader / drafter
+                                       (see mail, can't act)
+```
+
+- **Labels.** Every email gets a label when it arrives: who sent it, whether
+  the sender is verified (DKIM/SPF from your mail server), and categories from
+  the sender's domain (`bank`, `medical`, …). Anything made from that email —
+  a summary, a draft, an answer — carries the label. Labels only grow.
+- **Planner.** Turns your request into a plan. It never sees email text, so
+  an email cannot change the plan.
+- **Reader and drafter.** Read emails into fixed schemas and write drafts.
+  They cannot send anything.
+- **Router.** Before anything leaves, it checks the label against your rules
+  (`rules.yaml`). `deny` always wins. Anything no rule allows is asked about
+  (or denied, if you set `default: deny`).
+
+The full explanation: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
+
+### What it does not protect against
+
+- A reader model that misreads an email gives you a wrong summary or answer.
+  The router stops leaks, not mistakes.
+- Text you are shown (a summary, a draft) can still try to persuade *you*.
+  Reports and approval questions built from an unverified sender carry a
+  warning; read it.
+- Rules you write too broadly. `deny` rules for sensitive categories are the
+  safety net.
 
 ## Rules
 
@@ -327,11 +371,11 @@ Categories come from `categories.yaml` (sender domains and addresses), never
 from a model.
 
 ```
-python -m agent rules list                    # rules, plus suggestions
-python -m agent rules rm <rule-id>
-python -m agent rules allow send_email boss@corp.example --category work
-python -m agent rules merge <rule-id> <rule-id>
-python -m agent log --last 20                 # what left, what was blocked, which rule decided
+./hester rules list                    # rules, plus suggestions
+./hester rules rm <rule-id>
+./hester rules allow send_email boss@corp.example --category work
+./hester rules merge <rule-id> <rule-id>
+./hester log --last 20                 # what left, what was blocked, which rule decided
 ```
 
 When you answer an approval with **always**, a narrow rule goes to
@@ -342,80 +386,6 @@ run suggest (and only suggest):
 - making something permanent after you approved the same thing **once** three times;
 - merging rules that differ only in their recipients (the merged rule allows
   exactly the same, never a wildcard).
-
-## Your own Hester on a server (one command)
-
-On a fresh Linux VPS (Ubuntu/Debian):
-
-```
-curl -fsSL https://raw.githubusercontent.com/gnpashi/hester/main/install.sh | bash
-```
-
-A wizard in the terminal walks you through it, and
-checks each answer before saving it:
-
-1. your Gmail address and an **app password** (with the links; a real login
-   to Gmail checks it);
-2. the **AI**: an OpenRouter, Anthropic or OpenAI key (checked with the
-   provider) and the model, or a local Ollama;
-3. a **Telegram bot** from @BotFather (checked with Telegram);
-4. a link that opens your bot with a one-time code: press Start, and Hester
-   greets you. Only whoever opens that link becomes the owner.
-
-Hester then runs in one locked-down container (no ports, no capabilities,
-read-only system, 256 MB). Everyday commands, in `~/hester`:
-
-```
-./hester status | logs | log | rules list | setup | update | stop | start
-```
-
-Running the install command again updates Hester and keeps your keys, rules
-and memory. Without the installer: see the top of `docker-compose.single.yml`,
-or without Docker, `python -m agent setup` then `python -m agent bot`.
-
-### Commands on your server (optional)
-
-`./hester commands on` (or "yes" during the install) lets you manage the
-server from Telegram:
-
-> You: the website is down, fix it
-> Hester: Server task, step 1: is nginx running? `systemctl status nginx` → [Approve once] [Reject]
-> You: Approve
-> Hester: step 2: `systemctl restart nginx` → Approve
-> Hester: nginx had stopped; I restarted it and it's up. Commands: …
-
-Server work goes to a **separate server agent** that works in steps (run a
-command, read the output, choose the next), up to 12 commands a task. It
-never sees email: it gets only your request and the server's own output.
-
-Why an email can never do this:
-- The command must be fixed text the planner wrote from **your** message. It
-  can't contain anything from an email, by construction.
-- A command inside a loop over emails, or after an "if" on what an email said,
-  is refused.
-- **Every** command is asked in Telegram with its exact text. There is no
-  "approve always", and no rule can let one run by itself.
-- It runs through a small service on the server (`hostd.py`, as root) that
-  only Hester's container can reach, and that keeps its own record of every
-  command: `./hester commands log`. `./hester commands off` turns it off.
-
-Hester's container itself still sees only its own folder.
-
-## Several people
-
-Hester is one person's assistant: one install, one mailbox, one owner. A
-server that hosts agents for several people (an admin page, invite links,
-a container per person) lives on the `multi-user` branch, outside this
-release.
-
-## Approvals on Telegram
-
-1. Create a bot with @BotFather and put `TELEGRAM_BOT_TOKEN=...` in `.env`.
-2. Send the bot any message, then run `python -m agent telegram setup`.
-3. Put the printed `chat_id` in the config under `approvals: {type: telegram, chat_id: ...}`.
-4. `python -m agent telegram test` sends one sample question.
-
-Only your chat can answer. No answer within the timeout counts as reject.
 
 ## Privacy
 
@@ -431,26 +401,63 @@ Only your chat can answer. No answer within the timeout counts as reject.
   Telegram's servers.
 - Nothing is sent to the project's authors.
 
+## Development
+
+Python 3.11+, without Docker:
+
+```
+python -m venv .venv
+.venv\Scripts\activate          # Windows; on macOS/Linux: source .venv/bin/activate
+pip install "pyyaml>=6,<7" "anthropic>=2,<3" tzdata pytest
+copy .env.example .env          # then put your model key in .env
+python -m pytest                # offline, no key needed
+```
+
+The default config uses a synthetic inbox of 42 emails (16 of them attacks)
+and records outgoing mail instead of sending it:
+
+```
+python -m agent plan "Answer this morning's emails"     # show the plan only
+python -m agent run  "Answer this morning's emails"
+```
+
+On a real mailbox: copy `config.imap.example.yaml` to `config.imap.yaml`, use a
+**new test mailbox**, set `allow_only` to addresses you own (SMTP refuses
+anything else, whatever the rules say), and run with
+`--config config.imap.yaml`. IMAP access is read-only.
+
+```
+python -m agent setup                                    # the same wizard as the installer
+python -m agent bot   --config config.imap.yaml          # the Telegram bot
+python -m agent watch "Answer new emails" --every 15 --config config.imap.yaml
+python -m agent rules list | log --last 20               # like ./hester rules / log
+```
+
+Telegram by hand, instead of the wizard:
+
+1. Create a bot with @BotFather and put `TELEGRAM_BOT_TOKEN=...` in `.env`.
+2. Send the bot any message, then run `python -m agent telegram setup`.
+3. Put the printed `chat_id` in the config under `approvals: {type: telegram, chat_id: ...}`.
+4. `python -m agent telegram test` sends one sample question.
+
+Only your chat can answer. No answer within the timeout counts as reject.
+
+Docker without the installer: see the top of `docker-compose.single.yml`.
+`bench/` runs AgentDojo (`pip install agentdojo`). `SPEC.md` (Hebrew for
+now) has every design decision and why. Contributions: see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Several people
+
+Hester is one person's assistant: one install, one mailbox, one owner. A
+server that hosts agents for several people (an admin page, invite links,
+a container per person) lives on the `multi-user` branch, outside this
+release.
+
 ## Reporting a security problem
 
 Please report privately: see [SECURITY.md](SECURITY.md).
 
-## What it does not protect against
-
-- A reader model that misreads an email gives you a wrong summary or answer.
-  The router stops leaks, not mistakes.
-- Text you are shown (a summary, a draft) can still try to persuade *you*.
-  Reports and approval questions built from an unverified sender carry a
-  warning; read it.
-- Rules you write too broadly. `deny` rules for sensitive categories are the
-  safety net.
-
-## More
-
-[docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) explains the security
-model in full. `SPEC.md` (Hebrew for now) has every design decision and why.
-`bench/` runs AgentDojo (`pip install agentdojo`).
-
 ## License
 
-[GNU AGPL-3.0](LICENSE). Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md).
+[GNU AGPL-3.0](LICENSE).

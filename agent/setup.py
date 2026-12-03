@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent  # the repo, or /app in the Docker image
 STARTER_RULES = Path(__file__).resolve().parent / "starter_rules"  # what a new install starts with
+STARTER_CATEGORIES = Path(__file__).resolve().parent / "starter_categories.yaml"  # names only, no senders
 
 # Mail providers that work with an app password over IMAP. authserv: the
 # provider's own servers in the Authentication-Results header ("*." = any
@@ -136,7 +137,7 @@ def init_folder(folder: str | Path, email: str, provider: str = "gmail", host: s
         shutil.copytree(STARTER_RULES, dest / "rules", ignore=shutil.ignore_patterns("auto.yaml"))
         made.append("rules/")
     if not (dest / "categories.yaml").exists():
-        shutil.copy(ROOT / "categories.yaml", dest / "categories.yaml")
+        shutil.copy(STARTER_CATEGORIES, dest / "categories.yaml")
         made.append("categories.yaml")
     if not (dest / ".env").exists():
         (dest / ".env").write_text(ENV_TEMPLATE, encoding="utf-8")

@@ -25,6 +25,14 @@ rules:
       action: share
       categories: [bank, medical]
 
+  # Mail from a sender you haven't put in any category goes to no app. Sort
+  # senders on the website (Mail categories); nothing is sorted at the start.
+  - id: unsorted-mail-not-to-apps
+    deny:
+      action: share
+      collection: [mail]
+      categories: [uncategorized]
+
   # Bank and medical mail is never moved to the trash.
   - id: keep-bank-and-medical
     deny:

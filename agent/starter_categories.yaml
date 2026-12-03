@@ -1,0 +1,11 @@
+# Which senders belong to which category, by domain or by exact address.
+# Written by Hester's website: change it there. Mail from a sender in no
+# category goes to no app. A new install starts with nothing in any category.
+bank: {}
+medical: {}
+work: {}
+personal: {}
+shopping: {}
+bills: {}
+travel: {}
+newsletters: {}

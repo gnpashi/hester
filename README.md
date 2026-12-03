@@ -99,12 +99,18 @@ straight into one of these, run the installer with
    write** (save new records, change or delete the ones it can see). Mail:
    none, all, or only some kinds (work, personal, shopping...), always read
    only. Bank and medical never go to any app.
-5. **Waiting for you.** When an app asks for something it may not see, or
+5. **Mail categories.** Who counts as bank, medical, work, shopping...
+   Nothing is sorted at the start, and mail from a sender in no category
+   goes to **no** app. The page lists who wrote to you in the last 30 days
+   and isn't sorted yet; pick a category for each (the exact address, or the
+   whole domain; gmail.com and the like always by address). Only you change
+   this, here: apps have no way to.
+6. **Waiting for you.** When an app asks for something it may not see, or
    tries to write where it may not, it gets nothing, and the request shows
    up here with an **Allow** button.
-6. **Activity.** Every call: which app, which tool, how much it got, how
+7. **Activity.** Every call: which app, which tool, how much it got, how
    much was held back.
-7. **Your data.** Browse it, and download everything: JSON, contacts as
+8. **Your data.** Browse it, and download everything: JSON, contacts as
    vCard, events and tasks as iCal.
 
 ## Connecting an app

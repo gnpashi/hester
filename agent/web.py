@@ -103,10 +103,27 @@ class Home:
         from .log import write_share
         write_share(log_path(self._need()), entry, self.now())
 
+    def categories_path(self) -> Path:
+        cfg = self.cfg() or {}
+        return self.folder / cfg.get("categories", "categories.yaml")
+
     def categories(self) -> list[str]:
         from .categories import load_categories
-        p = self.folder / "categories.yaml"
+        p = self.categories_path()
         return load_categories(p).names() if p.is_file() else []
+
+    def recent_senders(self, days: int = 30) -> list[dict]:
+        """Who wrote lately and is in no category, most mail first. Reads the mailbox."""
+        from datetime import timedelta
+        seen: dict[str, dict] = {}
+        for it in self._mail_search(since=self.now() - timedelta(days=days), limit=300):
+            if not it.sender or any(o.categories for o in it.label.origins):
+                continue
+            s = seen.setdefault(it.sender, {"address": it.sender, "name": it.display_name, "n": 0,
+                                            "verified": all(o.sender_verified for o in it.label.origins),
+                                            "subject": it.subject})
+            s["n"] += 1
+        return sorted(seen.values(), key=lambda s: -s["n"])[:60]
 
 
 class _LazyReader:
@@ -452,6 +469,8 @@ class Site:
             return self._app(m[1], method, form, query)
         if path == "/requests" and method == "POST":
             return self._request(form)
+        if path == "/categories":
+            return self._categories(method, form, query)
         if path == "/activity":
             return 200, self._activity(), {}
         if path == "/data":
@@ -622,10 +641,112 @@ class Site:
         parts.append(f"""<h2>Settings</h2><div class="card">
             <div class="row"><span>Mailbox: <b>{e(src.get('user'))}</b></span><a href="/setup/mail">Change</a></div>
             <div class="row"><span>AI key: {e(ai)}</span><a href="/setup/ai">Change</a></div>
+            <div class="row"><span>Mail categories: who counts as bank, work, shopping...</span><a href="/categories">Change</a></div>
             <div class="row"><span>Signing in: {e(self._sign_in_summary())}</span><a href="/security">Change</a></div>
-            <div class="row"><span class="muted">Bank and medical data never goes to any app.</span></div>
+            <div class="row"><span class="muted">Bank and medical data never goes to any app, and neither
+            does mail from senders you haven't put in a category.</span></div>
             </div><form method="post" action="/logout-all">{{csrf}}<button class="danger">Sign out everywhere</button></form>""")
         return page("Home", "".join(parts))
+
+    # ---------------------------------------------------------- mail categories
+
+    def _categories(self, method, form, query):
+        from .categories import (PROTECTED, add_category, put, read_raw, remove_category, take_out,
+                                 write_raw)
+        h = self.home
+        path = h.categories_path()
+        data = read_raw(path)
+        msg = ""
+        if method == "POST":
+            do = form.get("do", "")
+            try:
+                if do == "put":
+                    value = form.get("value", "")
+                    from .categories import SHARED_DOMAINS
+                    domain = value.rsplit("@", 1)[-1].strip().lower()
+                    if form.get("scope") == "domain" and "@" in value and domain not in SHARED_DOMAINS:
+                        value = domain  # a shared provider (gmail.com) always goes by the address
+                    added = put(data, form.get("category", ""), value)
+                    write_raw(path, data)
+                    return 303, "", {"Location": "/categories?done=" + quote(f"{added} is in {form['category']}")}
+                if do == "out":
+                    take_out(data, form.get("category", ""), form.get("value", ""))
+                elif do == "add":
+                    add_category(data, form.get("name", ""))
+                elif do == "remove":
+                    remove_category(data, form.get("category", ""))
+                else:
+                    raise ValueError("unknown action")
+                write_raw(path, data)
+                return 303, "", {"Location": "/categories"}
+            except ValueError as err:
+                msg = str(err)
+        names = sorted(data, key=lambda c: (c not in PROTECTED, c))
+        options = "".join(f'<option value="{e(c)}">{e(c)}</option>' for c in names)
+        parts = ["<h1>Mail categories</h1>"]
+        done = (query.get("done") or [""])[0]
+        if done:
+            parts.append(f'<p class="ok">{e(done)}.</p>')
+        if msg:
+            parts.append(f'<p class="warn">{e(msg)}</p>')
+        parts.append("""<p class="muted">Who sent a message decides its category, never what the message says.
+            Apps get mail only from categories you allowed them, never bank or medical, and never from a
+            sender in no category.</p>""")
+
+        # senders waiting to be sorted
+        try:
+            senders = h.recent_senders()
+            err = ""
+        except Exception as ex:  # noqa: BLE001: the mailbox may be unreachable; the rest of the page still works
+            senders, err = [], f"Couldn't read the mailbox ({type(ex).__name__})."
+        from .categories import SHARED_DOMAINS
+        rows = []
+        for s in senders:
+            domain = s["address"].rsplit("@", 1)[1]
+            scope = ("" if domain in SHARED_DOMAINS else
+                     f"""<select name="scope" style="width:auto"><option value="address">this address</option>
+                     <option value="domain">all of {e(domain)}</option></select>""")
+            rows.append(f"""<form method="post" action="/categories" style="border-bottom:1px solid var(--line);padding:8px 0">{{csrf}}
+                <div><b>{e(s['name'] or s['address'])}</b> <span class="muted">{e(s['address'])} · {e(s['n'])}
+                message{'s' if s['n'] != 1 else ''}{'' if s['verified'] else ' · <span class="warn">not verified</span>'}</span></div>
+                <div class="muted" style="font-size:14px">{e((s['subject'] or '')[:90])}</div>
+                <div class="row" style="justify-content:flex-start;gap:8px;margin-top:4px">
+                <input type="hidden" name="do" value="put"><input type="hidden" name="value" value="{e(s['address'])}">
+                {scope}<select name="category" style="width:auto" required>
+                <option value="" selected disabled>choose a category</option>{options}</select>
+                <button>Put it there</button></div></form>""")
+        waiting = "".join(rows) or f'<p class="muted">{e(err) if err else "Every sender from the last 30 days is sorted."}</p>'
+        parts.append(f"""<h2>Senders to sort</h2><div class="card"><p class="muted">From the last 30 days, in no
+            category yet. Their mail goes to no app until you put them somewhere.</p>{waiting}</div>""")
+
+        # the categories themselves
+        blocks = []
+        for c in names:
+            entries = [(v, "") for v in data[c].get("domains", [])] + [(v, "") for v in data[c].get("addresses", [])]
+            items = "".join(
+                f"""<form class="inline" method="post" action="/categories">{{csrf}}
+                <input type="hidden" name="do" value="out"><input type="hidden" name="category" value="{e(c)}">
+                <input type="hidden" name="value" value="{e(v)}"><code>{e(v)}</code>
+                <button class="plain" title="Take it out" aria-label="Take {e(v)} out of {e(c)}">×</button></form> """
+                for v, _ in entries) or '<span class="muted">nobody yet</span>'
+            note = ' <span class="warn">· never to any app</span>' if c in PROTECTED else ""
+            remove = "" if c in PROTECTED else f"""<form class="inline" method="post" action="/categories">{{csrf}}
+                <input type="hidden" name="do" value="remove"><input type="hidden" name="category" value="{e(c)}">
+                <button class="plain">Remove the category</button></form>"""
+            blocks.append(f"""<div style="border-bottom:1px solid var(--line);padding:10px 0">
+                <div class="row"><b>{e(c)}{note}</b>{remove}</div><div>{items}</div>
+                <form method="post" action="/categories" class="row" style="margin-top:6px;justify-content:flex-start;gap:8px">{{csrf}}
+                <input type="hidden" name="do" value="put"><input type="hidden" name="category" value="{e(c)}">
+                <input type="text" name="value" placeholder="a domain (bank.co.il) or an address" style="flex:1;min-width:200px">
+                <button class="plain">Add</button></form></div>""")
+        parts.append(f"""<h2>Categories</h2><div class="card">{''.join(blocks)}
+            <form method="post" action="/categories" class="row" style="margin-top:12px">{{csrf}}
+            <input type="hidden" name="do" value="add">
+            <input type="text" name="name" placeholder="a new category, e.g. school" style="flex:1" required>
+            <button>Add a category</button></form></div>""")
+        parts.append("""<p class="muted">A domain covers its subdomains too (bank.co.il covers mail.bank.co.il).
+            Shared providers like gmail.com go by exact address. Apps can't change any of this.</p>""")
+        return 200, page("Mail categories", "".join(parts)), {}
 
     def _sign_in_summary(self) -> str:
         acc = self.home.access
@@ -692,7 +813,7 @@ class Site:
             for c in h.categories() if c not in ("bank", "medical"))
         radios = "".join(
             f"""<label class="check"><input type="radio" name="mail" value="{v}" {'checked' if mode == v else ''}> {t}</label>"""
-            for v, t in (("none", "No mail"), ("all", "All mail (except bank and medical)"),
+            for v, t in (("none", "No mail"), ("all", "All sorted mail (not bank, not medical, not unsorted senders)"),
                          ("some", "Only these kinds:")))
         asked = [r for r in h.access.requests(name)]
         asked_html = "".join(f"<li>{e(_what(r['collection']))} ({e(r['n'])})</li>" for r in asked)

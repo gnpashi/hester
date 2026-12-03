@@ -10,13 +10,19 @@
 #   ./hester commands on     let Hester run commands on this server (each one approved in Telegram)
 #   ./hester commands off    stop that
 #   ./hester commands log    every command that ran, from the server's own record
+#   ./hester mcp on [address]  let other apps (Hermes, Claude) read your data, by your rules
+#   ./hester mcp off         stop that
+#   ./hester clients list    apps that may connect (also: clients add <name>, clients rm <name>)
+#   ./hester export          everything in your store, in one zip, here
 #   ./hester stop | start | restart
 #   ./hester update          get the latest version and restart
 set -euo pipefail
 cd "$(dirname "$0")"
 DOCKER=(docker); docker info >/dev/null 2>&1 || DOCKER=(sudo docker)
 SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"
-files() { echo "-f docker-compose.single.yml"; [ -f .host-commands ] && echo "-f docker-compose.host.yml"; true; }
+files() { echo "-f docker-compose.single.yml"; [ -f .host-commands ] && echo "-f docker-compose.host.yml"
+         [ -f .mcp ] && echo "-f docker-compose.mcp.yml"; true; }
+[ -s .mcp ] && export MCP_BIND="$(cat .mcp)"
 C() { "${DOCKER[@]}" compose $(files) "$@"; }
 run() { C run --rm "$@"; }
 
@@ -68,10 +74,29 @@ case "${1:-help}" in
       log) $SUDO tail -n 50 /var/log/hester-commands.log 2>/dev/null || echo "no commands yet" ;;
       *)   echo "./hester commands on | off | log" ;;
     esac ;;
+  mcp)
+    case "${2:-}" in
+      on)  addr="${3:-127.0.0.1}"
+           case "$addr" in
+             127.*|100.*|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) ;;
+             *) echo "$addr is not a private address. There is no HTTPS yet: use 127.0.0.1 or your Tailscale address."
+                exit 1 ;;
+           esac
+           echo "$addr" > .mcp; export MCP_BIND="$addr"; C up -d
+           echo "On: http://$addr:8765/mcp"
+           echo "Add an app: ./hester clients add hermes   (it gets nothing until you allow it in Telegram)" ;;
+      off) if [ -f .mcp ]; then C rm -sf hester-mcp >/dev/null 2>&1 || true; fi
+           rm -f .mcp; echo "Off." ;;
+      *)   echo "./hester mcp on [address] | off" ;;
+    esac ;;
+  clients) shift; run hester clients "$@" --config /data/config.yaml ;;
+  export)  name="export-$(date +%Y%m%d-%H%M).zip"
+           run -T hester export --out - --config /data/config.yaml > "$name"
+           echo "Everything is in $name" ;;
   stop)    C stop ;;
   start)   C up -d ;;
   restart) C restart ;;
   update)  git pull --ff-only && C build -q && C up -d
            [ -f .host-commands ] && install_hostd || true ;;
-  *)       sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)       sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

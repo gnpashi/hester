@@ -28,6 +28,26 @@ SCHEMAS: dict[str, dict[str, tuple]] = {
         "relevant": ("bool",),
         "answer": ("text", 2000),
     },
+    # Fields for a record in the owner's store (agent/records.py checks and
+    # converts them when saved: numbers, dates). "" = not in the email.
+    "receipt_v1": {
+        "vendor": ("text", 200),
+        "amount": ("text", 40),
+        "currency": ("text", 10),
+        "date": ("text", 40),
+        "category": ("text", 60),
+    },
+    "event_v1": {
+        "title": ("text", 300),
+        "start": ("text", 40),
+        "end": ("text", 40),
+        "place": ("text", 300),
+    },
+    "contact_v1": {
+        "name": ("text", 200),
+        "emails": ("text", 500),
+        "phones": ("text", 300),
+    },
 }
 
 MAX_QUESTION_CHARS = 500

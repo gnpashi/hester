@@ -1,0 +1,24 @@
+# Added on top of docker-compose.single.yml when the MCP server is on
+# (`./hester mcp on`). Other apps (Hermes, Claude...) read your data through it,
+# each with its own token, and only what your rules allow.
+#
+# It listens on this server only (127.0.0.1) unless you give an address:
+# `./hester mcp on 100.x.y.z` for your Tailscale address. Never a public one:
+# there is no HTTPS or OAuth here yet.
+services:
+  hester-mcp:
+    image: hester:latest
+    restart: unless-stopped
+    command: ["mcp", "serve", "--config", "/data/config.yaml", "--host", "0.0.0.0", "--port", "8765"]
+    ports: ["${MCP_BIND:-127.0.0.1}:8765:8765"]
+    volumes:
+      - hester-data:/data
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges"]
+    mem_limit: 256m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options: {max-size: "1m", max-file: "2"}

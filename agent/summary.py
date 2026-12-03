@@ -15,12 +15,12 @@ def summary_lines(result, outbox, *, full: bool = False) -> list[str]:
     commands = [e for e in acts if e.get("sent") and e["action"] == "run_command"]
     tasks = [e for e in acts if e.get("sent") and e["action"] == "server_task"]
     reminders = [e for e in acts if e.get("sent") and e["action"] in ("remind", "schedule")]
-    written = [e for e in acts if e.get("sent") and e["action"] == "write_file"]
+    written = [e for e in acts if e.get("sent") and e["action"] in ("write_file", "save")]
     remembered = [e for e in acts if e.get("sent") and e["action"] in ("remember", "forget")]
     skill_changes = [e for e in acts if e.get("sent") and e["action"] in ("save_skill", "approve_skill",
                                                                          "delete_skill")]
     skill_runs = [e for e in acts if e.get("sent") and e["action"] == "run_skill"]
-    server_acts = ("run_command", "server_task", "remind", "write_file", "schedule", "remember", "forget",
+    server_acts = ("run_command", "server_task", "remind", "write_file", "save", "schedule", "remember", "forget",
                    "save_skill", "approve_skill", "delete_skill", "run_skill")
     sent = [e for e in acts if e.get("sent") and e["action"] not in MAILBOX_ACTIONS and e["action"] not in server_acts]
     tidied = [e for e in acts if e.get("sent") and e["action"] in MAILBOX_ACTIONS]
@@ -152,7 +152,7 @@ def chat_text(result, outbox, added_rules=()) -> str:
             done.append(f"📌 New rule, {e.get('text', '')}")
         elif a == "remove_rule":
             done.append(f"📌 Rule removed: {e.get('text', '')}")
-        elif a == "write_file":
+        elif a in ("write_file", "save"):
             note = e.get("note") or e.get("path", "")
             done.append(f"📄 {note[:1].upper()}{note[1:]}")
         elif a in ("save_skill", "approve_skill"):

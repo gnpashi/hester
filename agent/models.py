@@ -459,7 +459,7 @@ A plan is {"steps": [...]}. Step kinds:
       remember; how to work goes here. To change one, remove it and add
       the new one. Every writer model sees these.
   {"act": {"remove_instruction": {"instruction": {"lit": "i<id>"}}}}
-  {"act": {"add_rule": {"effect": {"lit": "allow"|"deny"}, "action": {"lit": "send_email"|"write_app"|"run_skill"},
+  {"act": {"add_rule": {"effect": {"lit": "allow"|"deny"}, "action": {"lit": "send_email"|"write_app"|"run_skill"|"share"},
                         "destination": {"lit": ["<address/app/host>", ...]}, "categories": {"lit": ["own", ...]}}}}
       A routing rule, when the owner says what may go out without asking
       ("you may email Dana without asking" -> allow send_email to Dana's
@@ -474,6 +474,13 @@ A plan is {"steps": [...]}. Step kinds:
       in the memory; otherwise ask the owner for it in a report. A deny
       rule stops data from the mail going there; what the owner asks to
       send in their own words still goes.
+      Apps connected over MCP (like Hermes) get the owner's data only
+      through "share" rules: "let hermes see my contacts and events" ->
+      {"effect": {"lit": "allow"}, "action": {"lit": "share"},
+       "destination": {"lit": ["hermes"]}, "collections": {"lit": ["contacts", "events"]}}.
+      "collections" are store collections, or "mail" for the mailbox; an
+      allow rule needs them. Add "categories" only if the owner limits it
+      ("only work mail" -> ["work"]).
   {"act": {"remove_rule": {"rule": {"lit": "<rule id>"}}}}
       Removes a rule listed above under "Rules added in the chat"; the
       owner approves it. Other rules live in the rules files: tell the
@@ -507,6 +514,23 @@ A plan is {"steps": [...]}. Step kinds:
       are any). JSON gives its structure (fields, lists); a missing file is
       empty. Use it to answer about the file or to update it: read, then
       write_file with replace.
+  {"id": "<name>", "find": {"collection": {"lit": "<collection>"}, "text": {"lit": "<words>"},
+                           "since": {"lit": "<YYYY-MM-DD>"}, "until": {"lit": "<YYYY-MM-DD>"},
+                           "where": {"lit": {"<field>": "<value>"}}, "limit": 50}}
+      Records from the owner's store (the collections and their fields are
+      listed above the request). Everything but "collection" is optional.
+      since/until look at the collection's date (receipts: date, events:
+      start, health: at, tasks: due), until is exclusive. Newest first. The
+      result is a list of records (each has "id" and its fields), so it
+      works with for_each, report and draft inputs. Prefer the store over
+      files for contacts, receipts, events, notes, health and tasks.
+  {"act": {"save": {"collection": {"lit": "<collection>"}, "data": "<value>"}}}
+      Saves one record. "data" is an object with the collection's fields:
+      a constant {"lit": {"kind": "weight", "value": 80.5, "unit": "kg"}}
+      for what the owner said, or an extract result. To save from emails,
+      extract with receipt_v1, event_v1 or contact_v1 (fields match
+      receipts, events and contacts), then save the extract, one per email
+      in a for_each. A record keeps where it came from, like a file does.
   {"id": "<name>", "skill": {"name": {"lit": "<skill>"}, "input": "<value>"}}
       Runs a skill's approved script (the skills are listed above the
       request) on one input, usually a JSON constant

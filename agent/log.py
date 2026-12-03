@@ -60,6 +60,13 @@ def write_rule_event(path: str | Path, kind: str, rule_id: str, now: datetime | 
     _append(path, [{"ts": ts, "type": kind, "rule_id": rule_id}])
 
 
+def write_share(path: str | Path, entry: dict, now: datetime | None = None) -> None:
+    """One call from a client app (agent/mcp.py): which tool, how many items it got
+    and how many were held back. Never the items themselves."""
+    ts = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+    _append(path, [{"ts": ts, **entry}])
+
+
 def read(path: str | Path) -> Iterator[dict]:
     p = Path(path)
     if not p.is_file():
@@ -83,6 +90,9 @@ def format_entry(e: dict) -> str:
                 f"  {rules}")
     if t in ("rule_added", "rule_removed"):
         return f"    {t.replace('_', ' ')}: {e['rule_id']}" if "run" in e else f"{e['ts']}  {t.replace('_', ' ')}: {e['rule_id']}"
+    if t == "share":
+        asked = f"  (no rule for: {', '.join(e['asked'])})" if e.get("asked") else ""
+        return f"{e['ts']}  {e['client']} {e['tool']}: gave {e.get('given', 0)}, held back {e.get('withheld', 0)}{asked}"
     if t == "report":
         return f"    report [{', '.join(e['label'].get('categories', [])) or '-'}]"
     if t == "error":

@@ -43,7 +43,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .connectors.eml import Item
-from .files import FileError, check_path, labeled
+from .files import FileError, check_path, labeled, plain
+from .records import RecordError
 from .labels import Label
 from .owner_actions import OwnerActions
 from .plan import (  # noqa: F401  (re-exported: the plan language lives in agent/plan.py)
@@ -79,6 +80,7 @@ class Interpreter(OwnerActions):
         host=None,  # agent.connectors.host.HostCommands: runs approved commands on the server
         server=None,  # agent.server_agent.ServerAgent: works on the server in steps
         files=None,  # agent.files.Files: the owner's folder of files
+        records=None,  # agent.records.Records: the owner's store of records
         thread: int = 0,  # the chat thread a reminder goes back to
         skills=None,  # agent.skills.Skills: the owner's skills
         sandbox=None,  # agent.sandbox: where approved scripts run
@@ -86,6 +88,7 @@ class Interpreter(OwnerActions):
     ) -> None:
         self.editable_rules = editable_rules
         self.files = files
+        self.records = records
         self.skills = skills
         self.sandbox = sandbox
         self.thread = thread
@@ -139,6 +142,8 @@ class Interpreter(OwnerActions):
                     env[step["id"]] = self.files.read(step["read"]["path"]["lit"]).joined(pc)
                 except FileError as e:
                     raise _Abort(str(e)) from None
+            elif "find" in step:
+                env[step["id"]] = self._find(step["find"]).joined(pc)
             elif "skill" in step:
                 env[step["id"]] = self._skill(step["skill"], env, pc)
             elif "if" in step:
@@ -193,6 +198,19 @@ class Interpreter(OwnerActions):
             self._seen.setdefault(i.id, (i.sender, i.date.isoformat() if i.date else None))
         # The query itself is plan text (no label). Each element carries its own.
         return Value([item_value(i) for i in items], Label.empty())
+
+    def _find(self, body: dict) -> Value:
+        """Records from the store. Each one carries its own label, like fetched mail."""
+        if self.records is None:
+            raise _Abort("the store is not set up")
+        lit = {k: (v["lit"] if isinstance(v, dict) else v) for k, v in body.items()}
+        try:
+            found = self.records.query(lit["collection"], text=lit.get("text"), where=lit.get("where"),
+                                       since=lit.get("since"), until=lit.get("until"),
+                                       limit=lit.get("limit", 50))
+        except RecordError as e:
+            raise _Abort(str(e)) from None
+        return Value([r.value() for r in found], Label.empty())
 
     def _extract(self, body: dict, env: dict[str, Value], pc: Label) -> Value:
         src = self._ref(body["from"], env)
@@ -276,6 +294,13 @@ class Interpreter(OwnerActions):
                 command = render(operands["command" if action == "run_command" else "task"])
                 targets = ("server",)
                 preview = f"Run on the server:\n\n{command}"
+            elif action == "save":
+                collection = render(operands["collection"])
+                if self.records is None:
+                    raise ValueError("the store is not set up")
+                self.records.collection(collection).check(plain(operands["data"]))  # refuse bad data before asking
+                targets = (collection,)
+                preview = f"Save to {collection}:\n\n{render(operands['data'])}"
             elif action == "write_file":
                 path = check_path(render(operands["path"]))
                 append = "mode" in operands and render(operands["mode"]) == "append"
@@ -355,6 +380,10 @@ class Interpreter(OwnerActions):
                 event["task"], event["answer"] = command, done.answer
                 event["steps"] = [{"command": s["command"], "exit": s.get("exit"), "rejected": s.get("rejected", False)}
                                   for s in done.steps]
+            elif action == "save":
+                rec = self.records.save(collection, plain(operands["data"]), label, self.now)
+                event["record"] = rec.id
+                event["note"] = f"saved {rec.id} in {collection}"
             elif action == "write_file":
                 if self.files is None:
                     raise RuntimeError("files are not set up")

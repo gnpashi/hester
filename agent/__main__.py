@@ -91,6 +91,20 @@ def main(argv: list[str] | None = None) -> int:
                      help="ask this part again (can be given more than once)")
     wiz.add_argument("--host-commands", choices=["on", "off"],
                      help="only turn server commands on or off (needs hostd.py running on the server)")
+    mcp = sub.add_parser("mcp", help="let other apps (Hermes, Claude...) read your data, by your rules")
+    mcp.add_argument("mode", choices=["serve", "stdio"])
+    mcp.add_argument("--config", default="config.yaml")
+    mcp.add_argument("--host", default=None, help="address to listen on (default 127.0.0.1, or MCP_BIND)")
+    mcp.add_argument("--port", type=int, default=8765)
+    mcp.add_argument("--client", default="", help="stdio: the client this process speaks for")
+    mcp.add_argument("--origin", action="append", default=[], help="a browser origin allowed to call in")
+    cl = sub.add_parser("clients", help="apps that may connect over MCP")
+    cl.add_argument("action", choices=["list", "add", "rm"])
+    cl.add_argument("name", nargs="?", default="")
+    cl.add_argument("--config", default="config.yaml")
+    ex = sub.add_parser("export", help="everything in your store, in one zip (JSON, vCard, iCal, files)")
+    ex.add_argument("--out", default=None)
+    ex.add_argument("--config", default="config.yaml")
     args = parser.parse_args(argv)
 
     if args.cmd == "setup":
@@ -106,6 +120,14 @@ def main(argv: list[str] | None = None) -> int:
         return rules_command(cfg, args.action, args.args, args.category)
     if args.cmd == "skills":
         return skills_command(cfg, args.action, args.name)
+    if args.cmd in ("mcp", "clients", "export"):
+        from .mcp_command import clients_command, default_bind, export_command, mcp_command
+        if args.cmd == "mcp":
+            return mcp_command(cfg, args.mode, host=args.host or default_bind(), port=args.port,
+                               client=args.client, origins=args.origin)
+        if args.cmd == "clients":
+            return clients_command(cfg, args.action, args.name)
+        return export_command(cfg, args.out)
     if args.cmd == "log":
         entries = list(flowlog.read(log_path(cfg)))[-args.last:]
         for e in entries:

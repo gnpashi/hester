@@ -225,6 +225,13 @@ def files_for(cfg: dict) -> Files:
     return Files(cfg["_base"] / cfg.get("files", "files"))
 
 
+def records_for(cfg: dict):
+    """The owner's store of records (agent/records.py), with their own collections."""
+    from .records import Records, load_collections
+    base = cfg["_base"]
+    return Records(base / cfg.get("records", "records.sqlite"), load_collections(base / "collections"))
+
+
 def skills_for(cfg: dict):
     """The owner's skills (instructions, and scripts they approved)."""
     from .skills import BUILTIN, Skills
@@ -274,6 +281,14 @@ def planner_context(cfg: dict, conversation=None) -> str:
     skills = skills_for(cfg).context()
     if skills:
         lines.append(skills)
+    records = records_for(cfg)
+    try:
+        counts = records.counts()
+        lines.append("The owner's store (find / save): " + "; ".join(
+            f"{name} ({n}): " + ", ".join(f"{f}:{t}" for f, t in records.collections[name].fields.items())
+            for name, n in counts.items()))
+    finally:
+        records.close()
     names = files_for(cfg).names()
     if names:
         lines.append("The owner's files: " + ", ".join(names[:50]) + (" ..." if len(names) > 50 else ""))
@@ -317,6 +332,7 @@ _finish_lock = threading.Lock()  # parallel runs: one at a time writes rules and
 
 def _run_once(cfg: dict, request: str, plan: dict, *, approver, reader, drafter, again: bool, thread: int = 0):
     state = open_state(cfg)
+    records = None
     try:
         if again:
             state.forget_rejections()
@@ -328,9 +344,10 @@ def _run_once(cfg: dict, request: str, plan: dict, *, approver, reader, drafter,
             reader = reader or Reader(client)
             drafter = drafter or Drafter(client, instructions=[i["text"] for i in state.instructions()])
         host = make_host(cfg)
+        records = records_for(cfg)
         result = Interpreter(policy=policy, store=store, reader=reader, drafter=drafter, outbox=outbox,
                              approver=approver, now=now, memory=state, mailbox=make_mailbox(cfg),
-                             host=host, server=server_for(cfg, host, client), files=files_for(cfg),
+                             host=host, server=server_for(cfg, host, client), files=files_for(cfg), records=records,
                              thread=thread, skills=skills_for(cfg), sandbox=make_sandbox(cfg),
                              editable_rules=editable_rule_ids(cfg)).run(plan)
         if hasattr(approver, "finish"):
@@ -341,6 +358,8 @@ def _run_once(cfg: dict, request: str, plan: dict, *, approver, reader, drafter,
         return result, outbox, added
     finally:
         state.close()
+        if records is not None:
+            records.close()
 
 
 def make_approver(cfg: dict, *, interactive: bool, reject_all: bool):

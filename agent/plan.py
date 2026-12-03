@@ -36,7 +36,13 @@ _NAME = r"[a-z_][a-z0-9_]*"
 _REF = re.compile(rf"^{_NAME}(\.{_NAME})*$")
 
 
-_STEP_KINDS = ("fetch", "extract", "draft", "read", "skill", "if", "for_each", "act", "report", "suggest")
+_STEP_KINDS = ("fetch", "extract", "draft", "read", "find", "skill", "if", "for_each", "act", "report", "suggest")
+
+
+# find: records from one collection of the owner's store (agent/records.py).
+# Everything in it is a constant from the owner's request, so an email can't
+# steer which records are read.
+FIND_KEYS = {"collection", "text", "since", "until", "where", "limit"}
 
 
 MAX_SUGGESTION_CHARS = 300
@@ -46,10 +52,11 @@ _ACT_FIELDS = {"send_email": {"to", "body", "subject", "in_reply_to"}, "write_ap
                "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"},
                "run_command": {"command"}, "server_task": {"task"},
                "remind": {"at", "text", "every"}, "write_file": {"path", "data", "mode"},
+               "save": {"collection", "data"},
                "remember": {"fact"}, "forget": {"fact"}, "schedule": {"request", "at", "every"},
                "cancel": {"reminder"},
                "add_instruction": {"text"}, "remove_instruction": {"instruction"},
-               "add_rule": {"effect", "action", "destination", "categories"}, "remove_rule": {"rule"},
+               "add_rule": {"effect", "action", "destination", "categories", "collections"}, "remove_rule": {"rule"},
                "save_skill": {"name", "description", "instructions", "script", "network", "timeout"},
                "approve_skill": {"name"}, "delete_skill": {"name"}}
 
@@ -57,7 +64,7 @@ _ACT_FIELDS = {"send_email": {"to", "body", "subject", "in_reply_to"}, "write_ap
 _ACT_REQUIRED = {"send_email": {"to", "body"}, "write_app": {"app", "data"},
                  "archive": {"email"}, "mark_read": {"email"}, "trash": {"email"}, "label": {"email", "tag"},
                  "run_command": {"command"}, "server_task": {"task"},
-                 "remind": {"at", "text"}, "write_file": {"path", "data"},
+                 "remind": {"at", "text"}, "write_file": {"path", "data"}, "save": {"collection", "data"},
                  "remember": {"fact"}, "forget": {"fact"}, "schedule": {"request", "at"},
                  "cancel": {"reminder"},
                  "add_instruction": {"text"}, "remove_instruction": {"instruction"},
@@ -101,8 +108,8 @@ _OWNER_ONLY = {"remember": "fact", "schedule": "request", "add_instruction": "te
 # all constants, only from the owner's own words, and is shown to the owner
 # to approve before it counts (agent/owner_actions.py). Only these actions,
 # and an allow rule always names its destinations: never "anyone".
-RULE_ACTIONS = ("send_email", "write_app", "run_skill")
-RULE_DEST = {"send_email": "to", "write_app": "app", "run_skill": "host"}
+RULE_ACTIONS = ("send_email", "write_app", "run_skill", "share")
+RULE_DEST = {"send_email": "to", "write_app": "app", "run_skill": "host", "share": "client"}
 _RULE_CHANGES = ("add_rule", "remove_rule")
 MAX_RULE_ITEMS = 10
 
@@ -190,7 +197,7 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
         if set(step) - allowed:
             raise PlanError(f"{kind}: unexpected keys {sorted(set(step) - allowed)}")
 
-        produces = kind in ("fetch", "extract", "draft", "read", "skill")
+        produces = kind in ("fetch", "extract", "draft", "read", "find", "skill")
         if produces:
             sid = step.get("id")
             if not isinstance(sid, str) or not re.fullmatch(_NAME, sid):
@@ -230,6 +237,20 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
                 check_path(body["path"]["lit"])
             except FileError as e:
                 raise PlanError(str(e)) from None
+        elif kind == "find":
+            if not isinstance(body, dict) or set(body) - FIND_KEYS or _lit_str(body, "collection") is None:
+                raise PlanError('find takes a fixed collection and optional text, since, until, where, limit: '
+                                '{"collection": {"lit": "receipts"}, "since": {"lit": "2027-03-01"}}')
+            for key in ("collection", "text", "since", "until"):
+                if key in body and _lit_str(body, key) is None:
+                    raise PlanError(f'find "{key}" is fixed text: {{"lit": "..."}}')
+            where = body.get("where")
+            if where is not None and not (isinstance(where, dict) and set(where) == {"lit"}
+                                          and isinstance(where["lit"], dict)
+                                          and all(isinstance(v, (str, int, float, bool)) for v in where["lit"].values())):
+                raise PlanError('find "where" is fixed field values: {"lit": {"vendor": "shufersal"}}')
+            if "limit" in body and not (isinstance(body["limit"], int) and 1 <= body["limit"] <= 200):
+                raise PlanError("find limit is a number from 1 to 200")
         elif kind == "extract":
             if not isinstance(body, dict) or not {"from", "schema"} <= set(body) <= {"from", "schema", "question"}:
                 raise PlanError("extract takes 'from', 'schema' and optional 'question'")
@@ -317,6 +338,8 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
                 raise PlanError('remove_rule takes a rule id: {"rule": {"lit": "<id>"}}')
             if action == "add_rule":
                 check_rule_args(args)
+            if action == "save" and _lit_str(args, "collection") is None:
+                raise PlanError('save takes a fixed collection: {"collection": {"lit": "receipts"}, "data": ...}')
             if action == "write_file":
                 if _lit_str(args, "path") is None:
                     raise PlanError('write_file takes a fixed file name: {"path": {"lit": "contacts.json"}}')
@@ -342,8 +365,8 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
             scope.add(step["id"])
 
 
-def check_rule_args(args: dict) -> tuple[str, str, list[str] | None, list[str] | None]:
-    """An add_rule's fields: (effect, action, destinations, categories)."""
+def check_rule_args(args: dict) -> tuple[str, str, list[str] | None, list[str] | None, list[str] | None]:
+    """An add_rule's fields: (effect, action, destinations, categories, collections)."""
     effect, action = _lit_str(args, "effect"), _lit_str(args, "action")
     if effect not in ("allow", "deny"):
         raise PlanError('add_rule "effect" is {"lit": "allow"} or {"lit": "deny"}')
@@ -361,7 +384,16 @@ def check_rule_args(args: dict) -> tuple[str, str, list[str] | None, list[str] |
         cats = _lit_list(args["categories"])
         if cats is None:
             raise PlanError('add_rule "categories" is a list like {"lit": ["own", "work"]}')
-    return effect, action, dest, cats
+    cols = None
+    if "collections" in args:
+        if action != "share":
+            raise PlanError('add_rule "collections" is only for share')
+        cols = _lit_list(args["collections"])
+        if cols is None or any("*" in c for c in cols):
+            raise PlanError('add_rule "collections" is a list like {"lit": ["contacts", "mail"]}')
+    elif action == "share" and effect == "allow":
+        raise PlanError('a share rule names what the app may see: {"collections": {"lit": ["contacts"]}}')
+    return effect, action, dest, cats, cols
 
 
 def _check_ref(ref: Any, scope: set[str]) -> None:

@@ -341,6 +341,7 @@ def question_text(r: ApprovalRequest) -> str:
     action = {"send_email": "Send an email", "write_app": "Write to an app", "run_skill": "Run a skill that sends data",
               "approve_script": "Approve the script of the skill", "archive": "Archive", "mark_read": "Mark as read",
               "trash": "Move to trash", "label": "Label", "write_file": "Write the file",
+              "save": "Save to your store",
               "run_command": "Run a command on the server", "add_rule": "Add a rule",
               "remove_rule": "Remove a rule"}.get(r.action, r.action)
     preview = r.preview if len(r.preview) <= PREVIEW_CHARS else r.preview[:PREVIEW_CHARS] + "…"

@@ -12,3 +12,10 @@ hester-home/
 .mode
 files/
 skills/
+records.sqlite*
+clients.json
+exports/
+export-*.zip
+collections/
+.mcp
+.host-commands

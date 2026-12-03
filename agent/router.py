@@ -48,25 +48,29 @@ DESTINATION_FIELD = {
     "run_command": None,  # a command on the owner's server: always asked, see interpreter
     "server_task": None,  # a task for the server agent: each of its commands is asked
     "write_file": None,  # a file in the agent's own folder; the name is a constant from the owner
+    "save": None,  # a record in the owner's store; it keeps the label of what was saved
+    # A client app (over MCP) gets records or mail. The target is
+    # "<client>/<collection>"; rules name the client, and may name collections.
+    "share": "client",
     "run_skill": "host",  # a skill script that may send its input to these hosts
     "archive": None,  # the destination is the email itself
     "mark_read": None,
     "trash": None,
 }
 MAILBOX_ACTIONS = frozenset({"label", "archive", "mark_read", "trash"})
-_REQUIRED_DEST = frozenset({"to", "app", "host"})
+_REQUIRED_DEST = frozenset({"to", "app", "host", "client"})
 KNOWN_ACTIONS = frozenset(DESTINATION_FIELD)
 
 _RULE_KEYS = {"id", "allow", "deny", "require", "unless", "created"}
 _UNLESS_KEYS = {"to", "data_from", "require"}
-_BODY_KEYS = {"action", "to", "app", "host", "tag", "categories", "data_from"}
+_BODY_KEYS = {"action", "to", "app", "host", "tag", "client", "collection", "categories", "data_from"}
 _REQUIRE_KEYS = {"sender_verified"}
 _POLICY_KEYS = {"default", "rules", "own_data"}
 # Data with no source is the owner's own words. With `own_data: ask` (the
 # default for new installs) sending it to people or apps is asked about too,
 # until a rule allows it; rules name it as the category "own".
 OWN = "own"
-OWN_DATA_ASKS = frozenset({"send_email", "write_app", "http_request"})
+OWN_DATA_ASKS = frozenset({"send_email", "write_app", "http_request", "share"})
 
 
 class RuleError(ValueError):
@@ -91,6 +95,8 @@ class Rule:
     app: tuple[str, ...] | None = None
     host: tuple[str, ...] | None = None
     tag: tuple[str, ...] | None = None
+    client: tuple[str, ...] | None = None  # share: client app names
+    collection: tuple[str, ...] | None = None  # share: None = every collection (and mail)
     categories: frozenset[str] | None = None  # None = all categories
     data_from: str | None = None  # ORIGIN = all data from a single source
     require_sender_verified: bool = False
@@ -156,7 +162,9 @@ def effective_categories(label: Label) -> frozenset[str]:
 
 
 def _decide_one(policy: Policy, kind: str, target: str, label: Label) -> Decision:
-    if label.is_empty and (policy.own_data != ASK or kind not in OWN_DATA_ASKS):
+    # An app gets even the owner's own words only by a rule: own_data: allow
+    # is about what the owner sends, not what every connected app may read.
+    if label.is_empty and kind != "share" and (policy.own_data != ASK or kind not in OWN_DATA_ASKS):
         return Decision(ALLOW, (), "data has no source", target)
 
     cats = effective_categories(label) or frozenset({OWN})
@@ -170,6 +178,11 @@ def _decide_one(policy: Policy, kind: str, target: str, label: Label) -> Decisio
             if rule.unless and _unless_holds(rule.unless, kind, target, label):
                 continue  # the rule's own exception; allow rules must still cover it
             return Decision(DENY, (rule.id,), f"denied by rule {rule.id}", target)
+
+    if kind == "save":
+        # Nothing leaves: the record stays in the owner's store and keeps this
+        # label, so whatever reads it later is routed as the email itself.
+        return Decision(ALLOW, (), "stays in your store, with where it came from", target)
 
     applicable = [
         r
@@ -202,6 +215,10 @@ def _decide_one(policy: Policy, kind: str, target: str, label: Label) -> Decisio
 def _destination_matches(rule: Rule, kind: str, target: str, label: Label) -> bool:
     if DESTINATION_FIELD[kind] is None:
         return True
+    if kind == "share":
+        client, _, collection = target.partition("/")
+        return ((rule.client is None or client in rule.client)
+                and (rule.collection is None or collection in rule.collection))
     allowed = getattr(rule, DESTINATION_FIELD[kind])
     if allowed is None:
         return True
@@ -355,6 +372,17 @@ def parse_rule(raw: object) -> Rule:
                 raise fail(f"'{dest_field}' is empty")
             dests[dest_field] = tuple(_normalize_target(kind, i) for i in items)
 
+    collection = None
+    if "collection" in body:
+        if "share" not in actions_set:
+            raise fail("'collection' only applies to share")
+        items = _parse_str_list(body["collection"], "collection", fail)
+        if not items:
+            raise fail("'collection' is empty; omit it to mean every collection")
+        collection = tuple(i.strip().lower() for i in items)
+    if isinstance(dests.get("client"), tuple) and any("/" in c for c in dests["client"]):
+        raise fail("a client name has no '/'")
+
     categories = None
     if "categories" in body:
         cats = _parse_str_list(body["categories"], "categories", fail)
@@ -412,6 +440,7 @@ def parse_rule(raw: object) -> Rule:
         require_sender_verified=require_verified,
         unless=unless,
         created=created,
+        collection=collection,
         **dests,
     )
 
@@ -421,7 +450,7 @@ def rule_to_dict(rule: Rule) -> dict:
     body: dict[str, object] = {}
     actions = sorted(rule.actions)
     body["action"] = actions[0] if len(actions) == 1 else actions
-    for dest_field in ("to", "app", "host", "tag"):
+    for dest_field in ("to", "app", "host", "tag", "client", "collection"):
         value = getattr(rule, dest_field)
         if value is not None:
             body[dest_field] = value if isinstance(value, str) else list(value)

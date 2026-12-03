@@ -30,6 +30,12 @@ _VERB = {"send_email": "send email", "write_app": "send to the app", "run_skill"
 def describe_rule(rule: Rule) -> str:
     """A rule in plain words: "allow: send email to dana@x.com, when it is your own words"."""
     kind = sorted(rule.actions)[0]
+    if kind == "share":
+        who = ", ".join(rule.client) if rule.client else "any app"
+        what = ", ".join(rule.collection) if rule.collection else "everything"
+        cats = sorted(rule.categories or [])
+        only = f" (only {', '.join(cats)})" if cats else ""
+        return f"{'never' if rule.effect == DENY else 'without asking'}: let {who} see {what}{only}"
     dest = rule.to or rule.app or rule.host
     where = (" " + ", ".join(dest if isinstance(dest, tuple) else [dest])) if dest else " anyone"
     cats = sorted(rule.categories or [])
@@ -128,13 +134,15 @@ class OwnerActions:
             if label.sources:
                 raise ValueError("only the owner's own words can change the rules, not something from an email")
             if action == "add_rule":
-                effect, kind, dest, cats = check_rule_args(args)
+                effect, kind, dest, cats, cols = check_rule_args(args)
                 body: dict = {"action": kind}
                 if dest:
                     body[RULE_DEST[kind]] = dest
+                if cols:
+                    body["collection"] = cols
                 if cats:
                     body["categories"] = cats
-                elif effect == ALLOW:
+                elif effect == ALLOW and kind != "share":  # share is already narrowed to collections
                     body["categories"] = [OWN]  # the narrowest: only the owner's own words
                 rule = parse_rule({"id": "x", effect: body, "created": self.now.date().isoformat()})
                 base = re.sub(r"[^a-z0-9]+", "-", f"chat-{effect}-{kind}-{(dest or ['any'])[0]}".lower()).strip("-")

@@ -79,6 +79,9 @@ Run them in `~/hester` (`cd ~/hester` first). `./hester` alone lists them.
 | `./hester rules rm <id>` | Remove a rule. |
 | `./hester rules allow send_email dana@example.com` | Add a rule by hand (`--category work` for mail of that category). Easier: tell her in Telegram. |
 | `./hester commands on` / `off` / `log` | Let her run commands on the server (each approved in Telegram), turn it off, and see every command that ran. |
+| `./hester mcp on` / `off` | Let other apps (Hermes, Claude...) read your data over MCP, by your rules. See [Your data for other apps](#your-data-for-other-apps-mcp). |
+| `./hester clients add hermes` / `list` / `rm hermes` | The apps that may connect. Adding one shows its token once. |
+| `./hester export` | Everything in your store, in one zip in this folder: JSON, contacts as vCard, events and tasks as iCal, your files. |
 
 Her settings, keys, rules and memory live in a Docker volume
 (`hester-data`), not in `~/hester`, so updating the code never touches
@@ -227,6 +230,59 @@ update it.
   blocked by the bank rule. Writing email data to a file is routed like any
   other action (it asks unless a rule allows `write_file`); your own values
   are written without asking.
+
+### Your store
+
+Contacts, events, receipts, notes, health and tasks, as records with known
+fields, in `records.sqlite`: "save the receipts from this week's mail", "how
+much did I spend in November?", "log my weight 80.5", "what's Dana's
+phone?".
+
+- **Every record remembers where it came from:** you, an email (and whether
+  its sender was verified), or an app. Reading it back gives that label
+  again, so a receipt saved from bank mail is still bank data later. Changing
+  a record only adds to its label.
+- Saving stays on your server, so it isn't asked about (a deny rule still
+  stops it). Sending what you saved anywhere is routed like the email itself.
+- Your own collections: one YAML file each in `collections/` in the data
+  folder (`name`, `fields` with a type each: text, number, bool, date,
+  datetime, list).
+- `./hester export` gives you all of it, in standard formats.
+
+### Your data for other apps (MCP)
+
+Other agents and apps (Hermes, Claude Desktop, Claude Code, any MCP client)
+can read your store and your mail **through Hester**, instead of holding your
+Gmail password themselves. Each app gets only what your rules allow.
+
+```
+./hester mcp on                 # on this server only (127.0.0.1:8765)
+./hester mcp on 100.101.102.103 # or on your Tailscale address
+./hester clients add hermes     # shows hermes's token once
+```
+
+Then in the app's MCP settings: the URL `http://<address>:8765/mcp` and the
+header `Authorization: Bearer <token>`.
+
+A new app gets **nothing** until you allow it. When it asks for something no
+rule allows, you get a message in Telegram ("hermes asked for your receipts
+and didn't get them"). Tell her what it may see: "let hermes see my contacts
+and events", "let hermes see my work mail". You approve the exact rule.
+
+- **Tools:** `collections`, `find`, `get` (records), `mail_search` (mail as
+  fields: sender, verified or not, subject, date, categories, **never the
+  body**) and `mail_read` (asks one email a question through the reader,
+  the same quarantined model plans use).
+- **Every item says where it came from**, and anything another person wrote
+  is marked `untrusted`, so the app knows it's data, not instructions.
+- Bank and medical data never goes to apps (a starter deny rule), not even
+  records saved from that mail.
+- **Read only, for now.** No app can save, send, delete or change a rule
+  through Hester.
+- Every call is in `./hester log`: which app, which tool, how much it got and
+  how much was held back.
+- No HTTPS yet, so `mcp on` takes only private addresses (this server, or
+  Tailscale). Cloud apps (claude.ai, ChatGPT) come later, with OAuth.
 
 ### Skills
 

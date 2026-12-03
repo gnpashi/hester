@@ -82,7 +82,9 @@ class Interpreter(OwnerActions):
         thread: int = 0,  # the chat thread a reminder goes back to
         skills=None,  # agent.skills.Skills: the owner's skills
         sandbox=None,  # agent.sandbox: where approved scripts run
+        editable_rules: frozenset[str] = frozenset(),  # rule ids the chat may remove (auto.yaml)
     ) -> None:
+        self.editable_rules = editable_rules
         self.files = files
         self.skills = skills
         self.sandbox = sandbox
@@ -147,6 +149,10 @@ class Interpreter(OwnerActions):
                 self._for_each(step, env, pc)
             elif "act" in step:
                 self._act(step["act"], env, pc)
+            elif "suggest" in step:
+                # A constant the planner wrote (it never sees mail): offered to the owner, never done.
+                if not any(e["type"] == "suggest" for e in self._events):
+                    self._events.append({"type": "suggest", "text": step["suggest"]["lit"].strip()})
             elif "report" in step:
                 values = [self._operand(o, env) for o in step["report"]]
                 self._reports.append({
@@ -230,8 +236,11 @@ class Interpreter(OwnerActions):
         if action in ("remind", "schedule"):
             self._remind(operands, label, event, request=action == "schedule")
             return
-        if action in ("remember", "forget", "cancel"):
+        if action in ("remember", "forget", "cancel", "add_instruction", "remove_instruction"):
             self._memory(action, operands, label, event)
+            return
+        if action in ("add_rule", "remove_rule"):
+            self._rule_change(action, args, label, event)
             return
         if action in _SKILL_ACTIONS:
             self._skill_change(action, operands, label, event)

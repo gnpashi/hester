@@ -36,7 +36,10 @@ _NAME = r"[a-z_][a-z0-9_]*"
 _REF = re.compile(rf"^{_NAME}(\.{_NAME})*$")
 
 
-_STEP_KINDS = ("fetch", "extract", "draft", "read", "skill", "if", "for_each", "act", "report")
+_STEP_KINDS = ("fetch", "extract", "draft", "read", "skill", "if", "for_each", "act", "report", "suggest")
+
+
+MAX_SUGGESTION_CHARS = 300
 
 
 _ACT_FIELDS = {"send_email": {"to", "body", "subject", "in_reply_to"}, "write_app": {"app", "data"},
@@ -45,6 +48,8 @@ _ACT_FIELDS = {"send_email": {"to", "body", "subject", "in_reply_to"}, "write_ap
                "remind": {"at", "text", "every"}, "write_file": {"path", "data", "mode"},
                "remember": {"fact"}, "forget": {"fact"}, "schedule": {"request", "at", "every"},
                "cancel": {"reminder"},
+               "add_instruction": {"text"}, "remove_instruction": {"instruction"},
+               "add_rule": {"effect", "action", "destination", "categories"}, "remove_rule": {"rule"},
                "save_skill": {"name", "description", "instructions", "script", "network", "timeout"},
                "approve_skill": {"name"}, "delete_skill": {"name"}}
 
@@ -55,6 +60,8 @@ _ACT_REQUIRED = {"send_email": {"to", "body"}, "write_app": {"app", "data"},
                  "remind": {"at", "text"}, "write_file": {"path", "data"},
                  "remember": {"fact"}, "forget": {"fact"}, "schedule": {"request", "at"},
                  "cancel": {"reminder"},
+                 "add_instruction": {"text"}, "remove_instruction": {"instruction"},
+                 "add_rule": {"effect", "action"}, "remove_rule": {"rule"},
                  "save_skill": {"name", "description"}, "approve_skill": {"name"}, "delete_skill": {"name"}}
 
 
@@ -87,7 +94,36 @@ MAX_REMINDER_DAYS = 400
 # the owner had typed it. So both take only the owner's own words: a constant
 # in the plan (never a reference), and not inside a loop or an "if" over
 # emails. Otherwise an email could plant a lasting instruction.
-_OWNER_ONLY = {"remember": "fact", "schedule": "request"}
+_OWNER_ONLY = {"remember": "fact", "schedule": "request", "add_instruction": "text"}
+
+
+# Rules change what may leave without asking, so a rule from the chat is
+# all constants, only from the owner's own words, and is shown to the owner
+# to approve before it counts (agent/owner_actions.py). Only these actions,
+# and an allow rule always names its destinations: never "anyone".
+RULE_ACTIONS = ("send_email", "write_app", "run_skill")
+RULE_DEST = {"send_email": "to", "write_app": "app", "run_skill": "host"}
+_RULE_CHANGES = ("add_rule", "remove_rule")
+MAX_RULE_ITEMS = 10
+
+
+def _lit_list(v: Any) -> list[str] | None:
+    """{"lit": "x"} or {"lit": ["x", "y"]} -> a list of non-empty strings."""
+    if not (isinstance(v, dict) and set(v) == {"lit"}):
+        return None
+    x = v["lit"]
+    x = [x] if isinstance(x, str) else x
+    if (not isinstance(x, list) or not 1 <= len(x) <= MAX_RULE_ITEMS
+            or not all(isinstance(s, str) and s.strip() for s in x)):
+        return None
+    return [s.strip() for s in x]
+
+
+def _instruction_id(x: Any) -> int | None:
+    """"i3", "3" or 3 -> 3."""
+    if isinstance(x, str):
+        x = x.strip().removeprefix("i")
+    return _fact_id(x)
 
 
 # Skills are the same kind of thing (instructions and code the agent follows
@@ -269,6 +305,18 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
                 f = args["fact"]
                 if not (isinstance(f, dict) and set(f) == {"lit"} and _fact_id(f["lit"]) is not None):
                     raise PlanError('forget takes a memory id: {"fact": {"lit": "m3"}}')
+            if action == "remove_instruction":
+                f = args["instruction"]
+                if not (isinstance(f, dict) and set(f) == {"lit"} and _instruction_id(f["lit"]) is not None):
+                    raise PlanError('remove_instruction takes an instruction id: {"instruction": {"lit": "i3"}}')
+            if action in _RULE_CHANGES:
+                for key, v in args.items():
+                    if not (isinstance(v, dict) and set(v) == {"lit"}):
+                        raise PlanError(f'{action} takes only constants: {{"{key}": {{"lit": ...}}}}')
+            if action == "remove_rule" and _lit_str(args, "rule") is None:
+                raise PlanError('remove_rule takes a rule id: {"rule": {"lit": "<id>"}}')
+            if action == "add_rule":
+                check_rule_args(args)
             if action == "write_file":
                 if _lit_str(args, "path") is None:
                     raise PlanError('write_file takes a fixed file name: {"path": {"lit": "contacts.json"}}')
@@ -285,9 +333,35 @@ def _check_block(steps: Any, scope: set[str], depth: int, limits: Limits) -> Non
                 raise PlanError("report takes a non-empty list")
             for operand in body:
                 _check_operand(operand, scope)
+        elif kind == "suggest":
+            if (_lit_str({"x": body}, "x") is None) or len(body["lit"]) > MAX_SUGGESTION_CHARS:
+                raise PlanError(f'suggest takes fixed text up to {MAX_SUGGESTION_CHARS} characters: '
+                                '{"suggest": {"lit": "..."}}')
 
         if produces:
             scope.add(step["id"])
+
+
+def check_rule_args(args: dict) -> tuple[str, str, list[str] | None, list[str] | None]:
+    """An add_rule's fields: (effect, action, destinations, categories)."""
+    effect, action = _lit_str(args, "effect"), _lit_str(args, "action")
+    if effect not in ("allow", "deny"):
+        raise PlanError('add_rule "effect" is {"lit": "allow"} or {"lit": "deny"}')
+    if action not in RULE_ACTIONS:
+        raise PlanError(f'add_rule "action" is one of {list(RULE_ACTIONS)}')
+    dest = cats = None
+    if "destination" in args:
+        dest = _lit_list(args["destination"])
+        if dest is None or any("*" in d for d in dest):
+            raise PlanError(f'add_rule "destination" is one to {MAX_RULE_ITEMS} exact '
+                            'addresses, app names or hosts (no "*")')
+    elif effect == "allow":
+        raise PlanError('an allow rule names its destination: {"destination": {"lit": ["dana@x.com"]}}')
+    if "categories" in args:
+        cats = _lit_list(args["categories"])
+        if cats is None:
+            raise PlanError('add_rule "categories" is a list like {"lit": ["own", "work"]}')
+    return effect, action, dest, cats
 
 
 def _check_ref(ref: Any, scope: set[str]) -> None:

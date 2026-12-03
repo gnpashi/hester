@@ -17,7 +17,11 @@ owner had typed it.
 
 And the owner's memory: short facts the owner asked the agent to remember.
 Only the owner's own words go in (agent/owner_actions.py refuses anything that
-came from an email), because the planner reads them on every request.
+came from an email), because the planner reads them on every request. The
+same goes for the owner's standing instructions (how to work and answer).
+
+And a log of the owner's own typed requests, and the suggestions made to
+them, for LOG_DAYS days, so the planner can notice habits.
 """
 
 from __future__ import annotations
@@ -32,6 +36,13 @@ MAX_REMINDERS = 100  # pending at once: a loop over emails can't flood the owner
 REPEATS = {"day": timedelta(days=1), "week": timedelta(weeks=1)}
 MAX_FACTS = 200
 MAX_FACT_CHARS = 300
+MAX_INSTRUCTIONS = 50
+MAX_INSTRUCTION_CHARS = 300
+LOG_DAYS = 30
+LOG_MAX = 300
+LOG_CHARS = 200
+REQUEST = "request"
+SUGGESTION = "suggestion"
 SENT = "sent"
 REJECTED = "rejected"
 
@@ -60,6 +71,12 @@ class State:
             );
             CREATE TABLE IF NOT EXISTS memory (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS instructions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS request_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL
             );
         """)
         try:  # state files from before scheduled tasks
@@ -176,3 +193,58 @@ class State:
         n = self.db.execute("DELETE FROM memory WHERE id = ?", (fact_id,)).rowcount
         self.db.commit()
         return n > 0
+
+    # ------------------------------------------------------------ standing instructions
+    #
+    # How the owner wants Hester to work and answer ("summaries: one line per
+    # email"). Like memory, only from the owner's own words; every model that
+    # writes for the owner sees them.
+
+    def add_instruction(self, text: str, now: datetime) -> int:
+        text = " ".join(text.split())
+        if not text:
+            raise ValueError("the instruction is empty")
+        if len(text) > MAX_INSTRUCTION_CHARS:
+            raise ValueError(f"an instruction can be at most {MAX_INSTRUCTION_CHARS} characters")
+        current = self.instructions()
+        for i in current:
+            if i["text"] == text:
+                return i["id"]
+        if len(current) >= MAX_INSTRUCTIONS:
+            raise ValueError(f"there are already {MAX_INSTRUCTIONS} instructions: remove some first")
+        cur = self.db.execute("INSERT INTO instructions (text, at) VALUES (?, ?)",
+                              (text, now.isoformat(timespec="seconds")))
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    def instructions(self) -> list[dict]:
+        return [{"id": r[0], "text": r[1], "at": r[2]}
+                for r in self.db.execute("SELECT id, text, at FROM instructions ORDER BY id")]
+
+    def remove_instruction(self, instruction_id: int) -> bool:
+        n = self.db.execute("DELETE FROM instructions WHERE id = ?", (instruction_id,)).rowcount
+        self.db.commit()
+        return n > 0
+
+    # ------------------------------------------------------------ what the owner asks
+    #
+    # The owner's own typed requests (and the suggestions made to them), so
+    # the planner can notice habits ("you ask this every morning"). Never mail
+    # content: a request is the owner's words. Kept LOG_DAYS days.
+
+    def log(self, kind: str, text: str, now: datetime) -> None:
+        text = " ".join(text.split())[:LOG_CHARS]
+        if not text:
+            return
+        self.db.execute("INSERT INTO request_log (at, kind, text) VALUES (?, ?, ?)",
+                        (now.isoformat(timespec="minutes"), kind, text))
+        self.db.execute("DELETE FROM request_log WHERE at < ?",
+                        ((now - timedelta(days=LOG_DAYS)).isoformat(timespec="minutes"),))
+        self.db.execute("DELETE FROM request_log WHERE id NOT IN "
+                        "(SELECT id FROM request_log ORDER BY id DESC LIMIT ?)", (LOG_MAX,))
+        self.db.commit()
+
+    def recent_log(self, limit: int = 40) -> list[dict]:
+        """The newest `limit` entries, oldest first."""
+        rows = self.db.execute("SELECT at, kind, text FROM request_log ORDER BY id DESC LIMIT ?", (limit,))
+        return [{"at": r[0], "kind": r[1], "text": r[2]} for r in rows][::-1]

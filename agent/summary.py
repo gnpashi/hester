@@ -144,6 +144,14 @@ def chat_text(result, outbox, added_rules=()) -> str:
             done.append("🧠 Forgotten.")
         elif a == "cancel":
             done.append(f"🗑 Cancelled reminder {e['reminder']}.")
+        elif a == "add_instruction":
+            done.append(f"📝 From now on: {e.get('text', '')[:300]}")
+        elif a == "remove_instruction":
+            done.append("📝 Instruction removed.")
+        elif a == "add_rule":
+            done.append(f"📌 New rule, {e.get('text', '')}")
+        elif a == "remove_rule":
+            done.append(f"📌 Rule removed: {e.get('text', '')}")
         elif a == "write_file":
             note = e.get("note") or e.get("path", "")
             done.append(f"📄 {note[:1].upper()}{note[1:]}")
@@ -178,7 +186,11 @@ def chat_text(result, outbox, added_rules=()) -> str:
         if e["type"] == "aborted":
             done.append(f"⚠️ Stopped: {e['reason']}")
     for rule in added_rules:
-        done.append(f"📌 New rule: {rule} (remove: python -m agent rules rm {rule})")
+        if not rule.startswith("chat-"):  # a rule from the chat is already said above, in words
+            done.append(f"📌 New rule: {rule} (to remove it, just ask)")
+    for e in result.events:
+        if e["type"] == "suggest":
+            done.append(f"💡 {e['text']}")
 
     text = "\n\n".join(parts + done).strip()
     if text:

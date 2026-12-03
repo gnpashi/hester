@@ -13,6 +13,7 @@ from .app import config_now, logged, make_approver, make_plan, open_state, owner
 from .approvals.telegram import TelegramError
 from .conversation import SMALL_TALK, Conversation, small_talk
 from .models import ModelConfig, make_client
+from .state import REQUEST, SUGGESTION
 from .summary import chat_text, unverified_senders
 
 sleep = time.sleep  # replaced in tests
@@ -29,7 +30,10 @@ BOT_HELP = ("For example:\n"
             "• Find the contract Dana sent last month\n"
             "• What's the weather in London? How much is 100 dollars in euros?\n"
             "You can follow up: \"answer the second one\", \"archive it\". /new starts a new conversation, "
-            "/reminders shows reminders and scheduled tasks, /memory what I remember, /skills my skills.\n"
+            "/reminders shows reminders and scheduled tasks, /memory what I remember, /skills my skills, "
+            "/instructions how you told me to work.\n"
+            "Teach me as we go: \"from now on, keep summaries short\", "
+            "\"you may email Dana without asking\".\n"
             "You can send several requests without waiting: each answer comes as a reply to its message.\n"
             "Anything your rules don't allow, I ask you about here before it goes out.")
 
@@ -77,6 +81,7 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
             {"command": "new", "description": "start a new conversation"},
             {"command": "reminders", "description": "reminders and scheduled tasks"},
             {"command": "memory", "description": "what Hester remembers"},
+            {"command": "instructions", "description": "how you told Hester to work"},
             {"command": "skills", "description": "Hester's skills"},
             {"command": "help", "description": "what you can ask"},
         ]})
@@ -92,6 +97,8 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
                     result, outbox, added = run_once(cfg, text, plan, approver=approver, reader=reader,
                                                      drafter=drafter, thread=thread)
                 conv.record(text, result)
+                if not msg.get("scheduled"):
+                    log_request(cfg, text, result)
                 approver.say(chat_text(result, outbox, added))
             except Exception as e:
                 approver.say(f"failed: {type(e).__name__}: {e}")
@@ -111,7 +118,8 @@ def bot_command(cfg: dict, *, max_requests: int = 0, approver=None, plan_for=Non
 
                 def scheduled(text: str, thread: int) -> None:  # runs like a request the owner typed
                     conv = conversations.setdefault(thread, Conversation())
-                    running.append(pool.submit(work, {"text": text, "thread": thread, "message_id": None}, conv))
+                    running.append(pool.submit(work, {"text": text, "thread": thread, "message_id": None,
+                                                      "scheduled": True}, conv))
                 try:
                     deliver_reminders(cfg, approver, run=scheduled)
                 except Exception as e:  # a reminder failing must not stop the bot
@@ -159,6 +167,9 @@ def bot_shortcut(cfg: dict, approver, text: str, conv: Conversation) -> bool:
         return True
     if text.split("@")[0] == "/memory":
         approver.say(memory_text(cfg))
+        return True
+    if text.split("@")[0] == "/instructions":
+        approver.say(instructions_text(cfg))
         return True
     if text.startswith("/"):
         approver.say(BOT_HELP)
@@ -220,6 +231,36 @@ def memory_text(cfg: dict) -> str:
         return "My memory is empty. Try: \"remember that my accountant is dana@example.com\"."
     return ("What I remember:\n" + "\n".join(f"• {f['text']}" for f in facts)
             + '\n\nTo change something, just tell me ("forget that ...", "remember that ... instead").')
+
+
+def instructions_text(cfg: dict) -> str:
+    state = open_state(cfg)
+    try:
+        items = state.instructions()
+    finally:
+        state.close()
+    if not items:
+        return ("No standing instructions yet. Tell me how you want me to work, for example: "
+                "\"from now on, summaries should be one line per email\".")
+    return ("How you told me to work:\n" + "\n".join(f"• {i['text']}" for i in items)
+            + '\n\nTo change one, just tell me ("stop doing ...", "from now on ... instead").')
+
+
+def log_request(cfg: dict, text: str, result) -> None:
+    """The owner's typed request, and any suggestion made in the answer, so
+    later plans can notice habits. A failure here must not lose the answer."""
+    try:
+        state = open_state(cfg)
+        try:
+            now = config_now(cfg)
+            state.log(REQUEST, text, now)
+            for e in result.events:
+                if e["type"] == "suggest":
+                    state.log(SUGGESTION, e["text"], now)
+        finally:
+            state.close()
+    except Exception as e:
+        print(f"request log failed ({type(e).__name__}: {e})", file=sys.stderr)
 
 
 def deliver_reminders(cfg: dict, approver, now: datetime | None = None, run=None) -> int:

@@ -160,6 +160,27 @@ requests say ("send it to Dana, my accountant"), and the reply says so.
 Only your own words go in: nothing an email says can be remembered,
 scheduled or cancelled, because these are instructions she follows later.
 
+### Teaching her
+
+She learns how you want her to work, while what protects you stays fixed:
+
+- **Standing instructions.** "From now on, summaries should be one line per
+  email", "answer me in English", "don't list newsletters". She keeps them
+  and every model that writes for you follows them. `/instructions` lists
+  them; to change one, just say so.
+- **Suggestions.** When your requests show a habit (the same question three
+  mornings in a row), she may offer something: "Want me to send you this
+  every morning at 8?". Answer "yes" and she sets it up. Nothing happens
+  until you do.
+- **Rules in words.** "You may email Dana without asking", "never send
+  anything to x@example.com". She shows you the exact rule and it counts
+  only after you approve it. Ask her to remove a rule she added the same
+  way. Rules you wrote in `rules/` and the bank and medical deny rules can't
+  be changed from the chat.
+
+She can't change her own code, the router or how labels work, and nothing
+an email says can teach her anything.
+
 ### Files
 
 "Save today's senders in contacts.json", "log my weight 80.5 in
@@ -398,7 +419,9 @@ run suggest (and only suggest):
   train on the data); set `zdr: true` for zero-data-retention endpoints
   only. If no hosted provider is acceptable for your mail, use `ollama`.
 - The flow log (`flows.jsonl`) stores destinations, labels and rule ids, not
-  message bodies. `state.sqlite` stores email ids only.
+  message bodies. `state.sqlite` stores email ids, never mail content, plus
+  your own words: reminders, memory, instructions, and your requests of the
+  last 30 days (so she can notice habits).
 - With Telegram, approval previews, summaries and bot answers pass through
   Telegram's servers.
 - Nothing is sent to the project's authors.

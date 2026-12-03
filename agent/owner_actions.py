@@ -6,15 +6,41 @@ about where its data may come from, written next to the code."""
 from __future__ import annotations
 
 import json
+import re
+from dataclasses import replace
 from datetime import timedelta
+
+import yaml
 
 from .files import labeled, plain
 from .labels import Label, Origin
-from .plan import MAX_REMINDER_DAYS, MAX_REQUEST_CHARS, MAX_SKILL_RUNS, _fact_id, _reminder_id
+from .plan import (MAX_REMINDER_DAYS, MAX_REQUEST_CHARS, MAX_SKILL_RUNS, RULE_DEST, _fact_id, _instruction_id,
+                   _reminder_id, check_rule_args)
 from .ports import ALWAYS, ONCE, REJECT, ApprovalRequest, _Abort
-from .router import ALLOW, ASK, DENY, Action, decide, make_always_rule
+from .router import (ALLOW, ASK, DENY, OWN, UNCATEGORIZED, Action, Rule, RuleError, decide, make_always_rule,
+                     parse_rule, rule_to_dict)
 from .skills import SkillError, make_skill
 from .values import Value, deep_label, render
+
+
+_VERB = {"send_email": "send email", "write_app": "send to the app", "run_skill": "let a skill send to",
+          "http_request": "send a web request to"}
+
+
+def describe_rule(rule: Rule) -> str:
+    """A rule in plain words: "allow: send email to dana@x.com, when it is your own words"."""
+    kind = sorted(rule.actions)[0]
+    dest = rule.to or rule.app or rule.host
+    where = (" " + ", ".join(dest if isinstance(dest, tuple) else [dest])) if dest else " anyone"
+    cats = sorted(rule.categories or [])
+    names = [{OWN: "your own words", UNCATEGORIZED: "mail with no category"}.get(c, f"{c} mail") for c in cats]
+    what = f", when it is {' or '.join(names)}" if names else ", whatever the data"
+    verb = "never" if rule.effect == DENY else "without asking"
+    return f"{verb}: {_VERB.get(kind, kind)}{where}{what}"
+
+
+def rule_yaml(rule: Rule) -> str:
+    return yaml.safe_dump([rule_to_dict(rule)], sort_keys=False, allow_unicode=True).strip()
 
 
 class OwnerActions:
@@ -54,17 +80,27 @@ class OwnerActions:
                              "at": at.isoformat(timespec="minutes"), "every": every, "text": text})
 
     def _memory(self, action: str, operands: dict, label: Label, event: dict) -> None:
-        """Remember or forget a fact about the owner. Not routed (nothing
-        leaves), but only the owner's own words: the planner reads the memory
-        on every later request, so an email must never write to it."""
-        event["targets"] = ["reminders" if action == "cancel" else "memory"]
+        """Remember or forget a fact about the owner, cancel a reminder, add or
+        remove a standing instruction. Not routed (nothing leaves), but only
+        the owner's own words: the planner reads all of these on every later
+        request, so an email must never write to them."""
+        event["targets"] = [{"cancel": "reminders", "add_instruction": "instructions",
+                             "remove_instruction": "instructions"}.get(action, "memory")]
         try:
             if self.memory is None:
                 raise ValueError("memory needs the state file")
             if label.sources:
-                raise ValueError("only the owner's own words can change reminders or memory, "
+                raise ValueError("only the owner's own words can change reminders, memory or instructions, "
                                  "not something from an email")
-            if action == "cancel":
+            if action == "add_instruction":
+                text = " ".join(render(operands["text"]).split())
+                extra = {"instruction": self.memory.add_instruction(text, self.now), "text": text}
+            elif action == "remove_instruction":
+                iid = _instruction_id(operands["instruction"].data)
+                if iid is None or not self.memory.remove_instruction(iid):
+                    raise ValueError(f"there is no instruction i{iid}")
+                extra = {"instruction": iid}
+            elif action == "cancel":
                 rid = _reminder_id(operands["reminder"].data)
                 if rid is None or not self.memory.cancel_reminder(rid):
                     raise ValueError(f"there is no reminder r{rid}")
@@ -81,6 +117,61 @@ class OwnerActions:
             self._events.append({**event, "verdict": DENY, "rule_ids": [], "reason": str(e)})
             return
         self._events.append({**event, "verdict": ALLOW, "rule_ids": [], "sent": True, **extra})
+
+    def _rule_change(self, action: str, args: dict, label: Label, event: dict) -> None:
+        """Add a rule, or remove one that was added in the chat or by "Always
+        approve", when the owner asks. Only from the owner's own words, all
+        constants, and always shown to the owner to approve (there is no
+        "always" for it): a rule decides what leaves without asking."""
+        event["targets"] = ["rules"]
+        try:
+            if label.sources:
+                raise ValueError("only the owner's own words can change the rules, not something from an email")
+            if action == "add_rule":
+                effect, kind, dest, cats = check_rule_args(args)
+                body: dict = {"action": kind}
+                if dest:
+                    body[RULE_DEST[kind]] = dest
+                if cats:
+                    body["categories"] = cats
+                elif effect == ALLOW:
+                    body["categories"] = [OWN]  # the narrowest: only the owner's own words
+                rule = parse_rule({"id": "x", effect: body, "created": self.now.date().isoformat()})
+                base = re.sub(r"[^a-z0-9]+", "-", f"chat-{effect}-{kind}-{(dest or ['any'])[0]}".lower()).strip("-")
+                rule_id, n, taken = base, 2, {r.id for r in self.policy.rules}
+                while rule_id in taken:
+                    rule_id, n = f"{base}-{n}", n + 1
+                rule = replace(rule, id=rule_id)
+                said = describe_rule(rule)
+                request = ApprovalRequest("add_rule", (said,), label,
+                                          "a rule decides what may go out without asking you",
+                                          f"New rule: {said}\n\n{rule_yaml(rule)}")
+            else:
+                rid = args["rule"]["lit"].strip()
+                rule = next((r for r in self.policy.rules if r.id == rid), None)
+                if rule is None:
+                    raise ValueError(f"there is no rule {rid}")
+                if rid not in self.editable_rules:
+                    raise ValueError(f"rule {rid} is in your rules files, not one added here: "
+                                     f"change it there (./hester rules rm {rid})")
+                said = describe_rule(rule)
+                request = ApprovalRequest("remove_rule", (said,), label, "you asked to remove a rule",
+                                          f"Remove the rule: {said}\n\n{rule_yaml(rule)}")
+        except (ValueError, RuleError) as e:  # PlanError is a ValueError
+            self._events.append({**event, "verdict": DENY, "rule_ids": [], "reason": str(e)})
+            return
+        answer = self.approver.ask(request)
+        if answer not in (ONCE, ALWAYS):
+            self._events.append({**event, "verdict": ASK, "approval": REJECT, "rule_ids": [rule.id],
+                                 "reason": request.reason})
+            return
+        if action == "add_rule":
+            self.policy = self.policy.with_rule(rule)
+            self.editable_rules = self.editable_rules | {rule.id}
+        else:
+            self.policy = self.policy.without_rule(rule.id)
+        self._events.append({**event, "verdict": ASK, "approval": ONCE, "rule_ids": [rule.id], "sent": True,
+                             "rule": rule.id, "text": said})
 
     def _skill(self, body: dict, env: dict[str, Value], pc: Label) -> Value:
         """Run a skill's approved script on one input. Its answer carries the

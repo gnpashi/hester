@@ -51,8 +51,8 @@ def bold_html(text: str) -> str:
 PREVIEW_CHARS = 1500
 # Asked about things only the owner's own words can start (never an email),
 # so the hourly cap doesn't cut them off.
-OWNER_ONLY_QUESTIONS = frozenset({"run_command", "approve_script"})
-NO_ALWAYS = frozenset({"run_command", "approve_script"})
+OWNER_ONLY_QUESTIONS = frozenset({"run_command", "approve_script", "add_rule", "remove_rule"})
+NO_ALWAYS = frozenset({"run_command", "approve_script", "add_rule", "remove_rule"})
 POLL_SECONDS = 25
 
 
@@ -341,7 +341,8 @@ def question_text(r: ApprovalRequest) -> str:
     action = {"send_email": "Send an email", "write_app": "Write to an app", "run_skill": "Run a skill that sends data",
               "approve_script": "Approve the script of the skill", "archive": "Archive", "mark_read": "Mark as read",
               "trash": "Move to trash", "label": "Label", "write_file": "Write the file",
-              "run_command": "Run a command on the server"}.get(r.action, r.action)
+              "run_command": "Run a command on the server", "add_rule": "Add a rule",
+              "remove_rule": "Remove a rule"}.get(r.action, r.action)
     preview = r.preview if len(r.preview) <= PREVIEW_CHARS else r.preview[:PREVIEW_CHARS] + "…"
     if r.action == "approve_script" and len(r.preview) > PREVIEW_CHARS:
         preview = "(the full code is in the messages above: read it before you approve)"

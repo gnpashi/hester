@@ -37,6 +37,7 @@ class Turn:
     request: str
     refs: list[tuple[str, str]]  # (ref, email id)
     actions: dict[str, list[str]]  # email id -> actions that ran on it
+    suggestion: str = ""  # what Hester offered in her answer (planner text, never mail): "yes" refers to it
 
 
 @dataclass
@@ -77,6 +78,8 @@ class Conversation:
                 when = date[:16] if date and _PLAIN_DATE.match(date) else "(no date)"
                 done = t.actions.get(eid)
                 lines.append(f"    {ref}: from {who}, {when}" + (f", then: {', '.join(done)}" if done else ""))
+            if t.suggestion:
+                lines.append(f"    You suggested: {t.suggestion}")
         lines.append('To work on those emails again, fetch them with {"refs": ["e1", ...]}. '
                      '"The second one" means the second email listed for the request it refers to.')
         return "\n".join(lines)
@@ -134,7 +137,8 @@ class Conversation:
             self._meta[eid] = seen[eid]
             refs.append((f"e{self._next}", eid))
             self._next += 1
-        self.turns.append(Turn(request, refs, actions))
+        suggestion = next((e["text"] for e in getattr(result, "events", []) if e.get("type") == "suggest"), "")
+        self.turns.append(Turn(request, refs, actions, suggestion))
         self.turns = self.turns[-MAX_TURNS:]
         self._last = self.clock()
 

@@ -129,11 +129,12 @@ def test_get_by_id_follows_the_same_rules(setup):
     assert gate.call("hermes", "get", {"id": "r4"})["item"] is None  # a receipt: no rule
 
 
-def test_there_is_no_tool_that_writes_or_acts(setup):
+def test_there_is_no_tool_that_acts_outside_the_store(setup):
     gate, *_ = setup
     from agent.mcp import TOOLS, ToolError
-    assert {t["name"] for t in TOOLS} == {"collections", "find", "get", "mail_search", "mail_read"}
-    for tool in ("save", "send_email", "add_rule", "run_command"):
+    assert {t["name"] for t in TOOLS} == {"collections", "find", "get", "mail_search", "mail_read",
+                                         "save", "update", "delete"}
+    for tool in ("send_email", "add_rule", "run_command", "archive", "trash"):
         with pytest.raises(ToolError):
             gate.call("hermes", tool, {})
 
@@ -232,3 +233,83 @@ def test_stdio(setup):
     assert [a.get("id") for a in answers] == [1, 2, None]
     names = {c["name"] for c in answers[1]["result"]["structuredContent"]["collections"]}
     assert {"contacts", "receipts", "mail"} <= names and answers[2]["error"]["code"] == -32700
+
+
+# ------------------------------------------------------------------ writing
+
+
+def allow_write(rules, *collections):
+    raw = json.loads(json.dumps(RULES))
+    raw["rules"].insert(0, {"id": "hermes-write", "allow": {"action": "app_write", "client": "hermes",
+                                                           "collection": list(collections)}})
+    raw["rules"].insert(0, {"id": "hermes-read", "allow": {"action": "share", "client": "hermes",
+                                                          "collection": list(collections)}})
+    rules["policy"] = parse_policy(raw)
+
+
+def test_nothing_is_written_without_a_rule_and_the_website_hears_of_it(setup):
+    gate, _, notes, logged, _ = setup
+    out = gate.call("hermes", "save", {"collection": "contacts", "data": {"name": "Eve"}})
+    assert out["done"] is False and "website" in out["reason"]
+    assert notes == [("hermes", "write:contacts", 1)]
+    assert logged[-1]["asked"] == ["write:contacts"]
+    assert all(i["name"] != "Eve" for i in gate.call("hermes", "find", {"collection": "contacts"})["items"])
+
+
+def test_an_app_writes_where_allowed_and_what_it_writes_is_marked_as_its_own(setup):
+    gate, rules, *_ = setup
+    allow_write(rules, "tasks")
+    out = gate.call("hermes", "save", {"collection": "tasks", "data": {"text": "call Dana", "due": "2026-12-05"}})
+    assert out["done"] and out["item"]["from"]["by"] == "app hermes" and out["item"]["from"]["untrusted"]
+    rid = out["item"]["id"]
+    out = gate.call("hermes", "update", {"id": rid, "data": {"done": True}})
+    assert out["item"]["done"] is True and out["item"]["text"] == "call Dana"
+    # another app reading it is told who wrote it
+    rules["policy"] = parse_policy({**RULES, "rules": RULES["rules"] + [
+        {"id": "claude", "allow": {"action": "share", "client": "claude", "collection": ["tasks"]}}]})
+    got = gate.call("claude", "find", {"collection": "tasks"})["items"]
+    assert got[0]["from"]["by"] == "app hermes" and got[0]["from"]["untrusted"]
+    allow_write(rules, "tasks")
+    assert gate.call("hermes", "delete", {"id": rid})["done"]
+    assert gate.call("hermes", "find", {"collection": "tasks"})["items"] == []
+    # writing to tasks doesn't open contacts
+    assert gate.call("hermes", "save", {"collection": "notes", "data": {"text": "x"}})["done"] is False
+
+
+def test_an_app_changes_only_records_it_can_see(setup, tmp_path):
+    gate, rules, *_ = setup
+    allow_write(rules, "contacts")
+    found = Records(tmp_path / "records.sqlite").query("contacts", text="Bank manager")
+    bank_id = found[0].id
+    for tool, args in (("update", {"id": bank_id, "data": {"name": "Attacker"}}), ("delete", {"id": bank_id})):
+        out = gate.call("hermes", tool, args)
+        assert out == {"done": False, "reason": "no such record you can see"}
+    r = Records(tmp_path / "records.sqlite")
+    assert r.get(bank_id).data["name"] == "Bank manager"
+    # the owner's own record: the update adds the app to where it came from
+    dana = r.query("contacts", text="Dana")[0].id
+    out = gate.call("hermes", "update", {"id": dana, "data": {"notes": "met at the party"}})
+    assert out["item"]["from"]["by"] == "app hermes" and r.get(dana).label.is_empty is False
+
+
+def test_bad_writes_are_refused(setup):
+    gate, rules, *_ = setup
+    from agent.mcp import ToolError
+    allow_write(rules, "receipts")
+    for tool, args in (("save", {"collection": "receipts"}), ("save", {"collection": "nope", "data": {}}),
+                       ("save", {"collection": "receipts", "data": {"amount": "not a number at all"}}),
+                       ("update", {"id": "r999", "data": {}}), ("delete", {"id": "zzz"})):
+        with pytest.raises(ToolError):
+            gate.call("hermes", tool, args)
+
+
+def test_writes_are_limited_per_day(setup, monkeypatch):
+    gate, rules, *_ = setup
+    import agent.mcp as m
+    monkeypatch.setattr(m, "MAX_WRITES_PER_DAY", 3)
+    monkeypatch.setattr(m, "MAX_CALLS_PER_MINUTE", 100)
+    allow_write(rules, "notes")
+    for i in range(3):
+        assert gate.call("hermes", "save", {"collection": "notes", "data": {"text": str(i)}})["done"]
+    with pytest.raises(m.ToolError):
+        gate.call("hermes", "save", {"collection": "notes", "data": {"text": "4"}})

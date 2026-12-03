@@ -1,7 +1,9 @@
 """What each app may see: the share rules the website writes, in rules/apps.yaml.
 
-One allow rule per app for its collections ("app-hermes"), and one for mail
-("app-hermes-mail"), optionally only some categories of mail. They are plain
+One allow rule per app for the collections it may read ("app-hermes"), one
+for those it may also write to ("app-hermes-write": save, change, delete), and
+one for mail ("app-hermes-mail"), optionally only some categories of mail.
+Writing always comes with reading: an app changes only what it can see. They are plain
 router rules, so every deny rule in the other files still wins over them
 (bank and medical never go to apps). The site writes only this file.
 """
@@ -44,14 +46,21 @@ def _save(rules_dir, rules: list[dict]) -> None:
 
 
 def permissions(rules_dir) -> dict[str, dict]:
-    """client -> {"collections": [...], "mail": None | [] (all mail) | [categories]}"""
+    """client -> {"collections": [...], "write": [...], "mail": None | [] (all mail) | [categories]}"""
     out: dict[str, dict] = {}
     for raw in _load(rules_dir):
         rule = parse_rule(raw)
-        if rule.effect != "allow" or rule.actions != frozenset({"share"}) or not rule.client:
+        if rule.effect != "allow" or not rule.client:
+            continue
+        if rule.actions == frozenset({"app_write"}):
+            for client in rule.client:
+                p = out.setdefault(client, {"collections": [], "write": [], "mail": None})
+                p["write"] += [c for c in rule.collection or () if c != MAIL and c not in p["write"]]
+            continue
+        if rule.actions != frozenset({"share"}):
             continue
         for client in rule.client:
-            p = out.setdefault(client, {"collections": [], "mail": None})
+            p = out.setdefault(client, {"collections": [], "write": [], "mail": None})
             for c in rule.collection or ():
                 if c == MAIL:
                     p["mail"] = sorted(rule.categories) if rule.categories else []
@@ -60,12 +69,20 @@ def permissions(rules_dir) -> dict[str, dict]:
     return out
 
 
-def set_permissions(rules_dir, client: str, collections: list[str], mail: list[str] | None, created: str) -> None:
-    """Replace what `client` may see. mail: None = no mail, [] = all mail, [..] = those categories."""
-    rules = [r for r in _load(rules_dir) if r.get("id") not in (f"app-{client}", f"app-{client}-mail")]
-    cols = sorted({c for c in collections if c != MAIL})
+def set_permissions(rules_dir, client: str, collections: list[str], mail: list[str] | None, created: str,
+                    write: list[str] = ()) -> None:
+    """Replace what `client` may see and write. mail: None = no mail, [] = all mail, [..] = those
+    categories. write: collections it may also save to, change and delete from (it may read them too)."""
+    ids = (f"app-{client}", f"app-{client}-write", f"app-{client}-mail")
+    rules = [r for r in _load(rules_dir) if r.get("id") not in ids]
+    wcols = sorted({c for c in write if c != MAIL})
+    cols = sorted({c for c in collections if c != MAIL} | set(wcols))
     if cols:
         rules.append({"id": f"app-{client}", "allow": {"action": "share", "client": [client], "collection": cols},
+                      "created": created})
+    if wcols:
+        rules.append({"id": f"app-{client}-write",
+                      "allow": {"action": "app_write", "client": [client], "collection": wcols},
                       "created": created})
     if mail is not None:
         body = {"action": "share", "client": [client], "collection": [MAIL]}
@@ -75,13 +92,19 @@ def set_permissions(rules_dir, client: str, collections: list[str], mail: list[s
     _save(rules_dir, rules)
 
 
+WRITE = "write:"  # a request to write to a collection is noted as "write:<collection>"
+
+
 def allow_one(rules_dir, client: str, collection: str, created: str) -> None:
-    """The "Allow" button on a request: add this collection (mail: all of it)."""
-    p = permissions(rules_dir).get(client, {"collections": [], "mail": None})
+    """The "Allow" button on a request: add this collection (mail: all of it; write:x: writing to x)."""
+    p = permissions(rules_dir).get(client, {"collections": [], "write": [], "mail": None})
     if collection == MAIL:
-        set_permissions(rules_dir, client, p["collections"], [], created)
+        set_permissions(rules_dir, client, p["collections"], [], created, p["write"])
+    elif collection.startswith(WRITE):
+        set_permissions(rules_dir, client, p["collections"], p["mail"], created,
+                        p["write"] + [collection.removeprefix(WRITE)])
     else:
-        set_permissions(rules_dir, client, p["collections"] + [collection], p["mail"], created)
+        set_permissions(rules_dir, client, p["collections"] + [collection], p["mail"], created, p["write"])
 
 
 def remove_app(rules_dir, client: str) -> None:

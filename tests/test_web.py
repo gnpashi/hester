@@ -138,9 +138,9 @@ def test_an_app_sees_only_what_is_ticked(home):
 
     # the permissions page: tick contacts and some mail, untick receipts
     status, body, _ = b.get("/apps/hermes")
-    assert re.search(r'name="c_receipts" value="1"\s+checked', body)  # allowed from the request
-    assert not re.search(r'name="c_contacts" value="1"\s+checked', body)
-    b.post("/apps/hermes", {"c_contacts": "1", "mail": "some", "m_work": "1"})
+    assert re.search(r'name="c_receipts" value="read"\s+checked', body)  # allowed from the request
+    assert re.search(r'name="c_contacts" value="none"\s+checked', body)
+    b.post("/apps/hermes", {"c_contacts": "read", "mail": "some", "m_work": "1"})
     assert home.gate.call("hermes", "find", {"collection": "receipts"})["items"] == []
     assert [i["name"] for i in home.gate.call("hermes", "find", {"collection": "contacts"})["items"]] == ["Dana"]
     rules = yaml.safe_load((home.rules_dir() / "apps.yaml").read_text(encoding="utf-8"))["rules"]
@@ -196,7 +196,7 @@ def test_one_server_for_the_site_and_mcp(home):
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
         with urllib.request.urlopen(req) as r:
-            assert len(json.loads(r.read())["result"]["tools"]) == 5
+            assert len(json.loads(r.read())["result"]["tools"]) == 8
     finally:
         httpd.shutdown()
 
@@ -231,3 +231,25 @@ def test_behind_https_the_cookie_is_secure_and_apps_get_the_https_address(home, 
     _, body, _ = site.respond("POST", "/apps", {}, {"name": "openclaw", "csrf": site.csrf(cookie)},
                               cookie, True, "evil.example")
     assert "https://hester.example.com/mcp" in body and "evil.example" not in body
+
+
+def test_read_or_read_and_write_per_collection(home):
+    b = set_up(home)
+    b.post("/apps", {"name": "hermes"})
+    b.post("/apps/hermes", {"c_tasks": "write", "c_contacts": "read", "mail": "none"})
+    from agent.app_rules import permissions
+    p = permissions(home.rules_dir())["hermes"]
+    assert p["collections"] == ["contacts", "tasks"] and p["write"] == ["tasks"]
+    assert home.gate.call("hermes", "save", {"collection": "tasks", "data": {"text": "x"}})["done"]
+    assert not home.gate.call("hermes", "save", {"collection": "contacts", "data": {"name": "x"}})["done"]
+    _, body, _ = b.get("/")
+    assert "tasks (writes)" in body and "hermes</b> asked to write to your contacts" in body
+    b.post("/requests", {"client": "hermes", "collection": "write:contacts", "do": "allow"})
+    assert permissions(home.rules_dir())["hermes"]["write"] == ["contacts", "tasks"]
+    assert home.gate.call("hermes", "save", {"collection": "contacts", "data": {"name": "x"}})["done"]
+    _, body, _ = b.get("/apps/hermes")
+    assert re.search(r'name="c_contacts" value="write"\s+checked', body)
+    # back to read only
+    b.post("/apps/hermes", {"c_tasks": "read", "c_contacts": "read", "mail": "none"})
+    assert permissions(home.rules_dir())["hermes"]["write"] == []
+    assert not home.gate.call("hermes", "save", {"collection": "tasks", "data": {"text": "y"}})["done"]

@@ -30,12 +30,13 @@ _VERB = {"send_email": "send email", "write_app": "send to the app", "run_skill"
 def describe_rule(rule: Rule) -> str:
     """A rule in plain words: "allow: send email to dana@x.com, when it is your own words"."""
     kind = sorted(rule.actions)[0]
-    if kind == "share":
+    if kind in ("share", "app_write"):
         who = ", ".join(rule.client) if rule.client else "any app"
         what = ", ".join(rule.collection) if rule.collection else "everything"
         cats = sorted(rule.categories or [])
         only = f" (only {', '.join(cats)})" if cats else ""
-        return f"{'never' if rule.effect == DENY else 'without asking'}: let {who} see {what}{only}"
+        verb = "see" if kind == "share" else "write to"
+        return f"{'never' if rule.effect == DENY else 'without asking'}: let {who} {verb} {what}{only}"
     dest = rule.to or rule.app or rule.host
     where = (" " + ", ".join(dest if isinstance(dest, tuple) else [dest])) if dest else " anyone"
     cats = sorted(rule.categories or [])

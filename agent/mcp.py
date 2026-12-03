@@ -18,8 +18,13 @@ one email a question through the quarantined reader (the same one plans use)
 and gives the answer, marked untrusted too: an injection in the email can
 shape that answer, but it can't reach the owner's other data or act.
 
-This first version only reads. Nothing a client sends can save, send,
-delete, or change a rule.
+Writing (save, update, delete) is per collection too: action "app_write",
+same target. The website turns it on per app and collection ("read" or "read
+and write"); with no rule, nothing is written and the website shows the
+request. What an app writes is labeled as that app's (never the owner's own
+words), so whoever reads it later is told it came from that app, untrusted.
+An app changes or deletes only records it may see. Nothing a client sends
+can send mail, touch the mailbox, or change a rule.
 
 The transport is MCP's Streamable HTTP in its simplest form (one JSON-RPC
 request per POST, a JSON answer), and stdio for a client on the same machine.
@@ -42,7 +47,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .labels import Label
-from .records import RecordError, Records
+from .records import RecordError, Records, client_origin
 from .router import ALLOW, ASK, Action, Policy, decide
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
@@ -52,6 +57,7 @@ MAIL = "mail"
 MAX_CALLS_PER_MINUTE = 60
 MAX_READS_PER_DAY = 100  # mail_read calls a model: a client can't run up the owner's bill
 MAX_ITEMS = 50
+MAX_WRITES_PER_DAY = 500
 _CLIENT_NAME = re.compile(r"[a-z][a-z0-9_-]{0,30}")
 
 
@@ -155,6 +161,23 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "id": {"type": "string"}, "question": {"type": "string", "maxLength": 500}},
          "required": ["id", "question"], "additionalProperties": False}},
+    {"name": "save",
+     "description": "Save a new record in one collection (see 'collections' for the fields). Only where the "
+                    "owner lets you write. It's marked as written by you.",
+     "inputSchema": {"type": "object", "properties": {
+         "collection": {"type": "string"}, "data": {"type": "object"}},
+         "required": ["collection", "data"], "additionalProperties": False}},
+    {"name": "update",
+     "description": "Change some fields of a record (by id). Fields you leave out stay; null clears one. Only "
+                    "records you can see, in collections the owner lets you write to.",
+     "inputSchema": {"type": "object", "properties": {
+         "id": {"type": "string"}, "data": {"type": "object"}},
+         "required": ["id", "data"], "additionalProperties": False}},
+    {"name": "delete",
+     "description": "Delete a record (by id). Only records you can see, in collections the owner lets you "
+                    "write to.",
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}},
+                     "required": ["id"], "additionalProperties": False}},
 ]
 
 
@@ -193,6 +216,7 @@ class Gate:
         self._lock = threading.Lock()
         self._calls: dict[str, list[float]] = {}
         self._reads: dict[tuple[str, str], int] = {}
+        self._writes: dict[tuple[str, str], int] = {}
         self._mail: dict[str, Any] = {}  # ids a search gave, so mail_read reads only those
 
     # -------------------------------------------------------------- calls
@@ -200,7 +224,8 @@ class Gate:
     def call(self, client: str, tool: str, args: dict) -> dict:
         self._rate(client)
         fn = {"collections": self._collections, "find": self._find, "get": self._get,
-              "mail_search": self._mail_search, "mail_read": self._mail_read}.get(tool)
+              "mail_search": self._mail_search, "mail_read": self._mail_read,
+              "save": self._save, "update": self._update, "delete": self._delete}.get(tool)
         if fn is None:
             raise ToolError(f"no tool {tool!r}")
         if not isinstance(args, dict):
@@ -236,6 +261,88 @@ class Gate:
         if asked:
             self._note(client, collection, withheld)
         return given, withheld, [collection] if asked else []
+
+    # -------------------------------------------------------------- writing
+
+    def _may_write(self, client: str, collection: str) -> tuple[bool, list]:
+        """(allowed, asked). The label is the app's own: it's what will be written."""
+        d = decide(self.policy(), Action("app_write", (f"{client}/{collection}",)), Label.of(client_origin(client)))
+        if d.verdict == ALLOW:
+            return True, []
+        if d.verdict == ASK:
+            self._note(client, "write:" + collection, 1)
+            return False, ["write:" + collection]
+        return False, []
+
+    def _count_write(self, client: str) -> None:
+        day = (client, self.now().date().isoformat())
+        with self._lock:
+            if self._writes.get(day, 0) >= MAX_WRITES_PER_DAY:
+                raise ToolError(f"at most {MAX_WRITES_PER_DAY} writes a day")
+            self._writes[day] = self._writes.get(day, 0) + 1
+
+    def _refused(self, collection: str, asked: list) -> dict:
+        return {"done": False, "reason": f"the owner hasn't let you write to {collection}"
+                + (". They can allow it on Hester's website." if asked else "."), "_asked": asked}
+
+    def _save(self, client: str, args: dict) -> dict:
+        collection, data = args.get("collection"), args.get("data")
+        if not isinstance(collection, str) or not isinstance(data, dict):
+            raise ToolError("save needs a collection and data (an object)")
+        recs = self.records()
+        try:
+            recs.collection(collection)
+            ok, asked = self._may_write(client, collection)
+            if not ok:
+                return self._refused(collection, asked)
+            self._count_write(client)
+            rec = recs.save(collection, data, Label.of(client_origin(client)), self.now(), writer=client)
+        except RecordError as e:
+            raise ToolError(str(e)) from None
+        finally:
+            recs.close()
+        return {"done": True, "item": _record_out(rec), "_given": 1}
+
+    def _existing(self, client: str, recs, rid: str):
+        """The record, if this client may see it and write to its collection; else a refusal."""
+        rec = recs.get(rid)
+        if self._verdict(client, rec.collection, rec.label) != ALLOW:
+            return None, {"done": False, "reason": "no such record you can see"}
+        ok, asked = self._may_write(client, rec.collection)
+        if not ok:
+            return None, self._refused(rec.collection, asked)
+        return rec, None
+
+    def _update(self, client: str, args: dict) -> dict:
+        data = args.get("data")
+        if not isinstance(data, dict):
+            raise ToolError("update needs an id and data (an object)")
+        recs = self.records()
+        try:
+            rec, refused = self._existing(client, recs, str(args.get("id", "")))
+            if refused:
+                return refused
+            self._count_write(client)
+            rec = recs.update(rec.id, data, Label.of(client_origin(client)), self.now())
+        except RecordError as e:
+            raise ToolError(str(e)) from None
+        finally:
+            recs.close()
+        return {"done": True, "item": _record_out(rec), "_given": 1}
+
+    def _delete(self, client: str, args: dict) -> dict:
+        recs = self.records()
+        try:
+            rec, refused = self._existing(client, recs, str(args.get("id", "")))
+            if refused:
+                return refused
+            self._count_write(client)
+            recs.delete(rec.id)
+        except RecordError as e:
+            raise ToolError(str(e)) from None
+        finally:
+            recs.close()
+        return {"done": True, "id": rec.id, "_given": 1}
 
     def _note(self, client: str, collection: str, n: int) -> None:
         if self.on_ask is None:

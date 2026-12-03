@@ -19,9 +19,9 @@ app may see. Text in an email can fool a model, but not that code.
 You don't talk to Hester. You set her up once on her website, and decide
 there what each app may see.
 
-> Status: early. Read only for now: apps can read what you allow, but
-> can't save, send or delete through Hester yet. Not yet reviewed from
-> outside. How it stays safe, and what it doesn't protect against:
+> Status: early. Apps read what you allow, and write only to the
+> collections you open for writing. Nothing an app does through Hester
+> sends mail or touches your mailbox. Not yet reviewed from outside. How it stays safe, and what it doesn't protect against:
 > [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 
 ## Install
@@ -94,11 +94,14 @@ straight into one of these, run the installer with
    Anthropic or OpenAI. A cheap model is enough.
 3. **Apps.** Add one ("hermes"): you get its token once, and a ready-made
    MCP config to paste into the app. A new app sees **nothing**.
-4. **What each app may see.** Tick collections (contacts, events,
-   receipts, notes, health, tasks) and mail: none, all, or only some kinds
-   (work, personal, shopping...). Bank and medical never go to any app.
-5. **Waiting for you.** When an app asks for something it may not see, it
-   gets nothing, and the request shows up here with an **Allow** button.
+4. **What each app may see and change.** For each collection (contacts,
+   events, receipts, notes, health, tasks): **No**, **Read**, or **Read and
+   write** (save new records, change or delete the ones it can see). Mail:
+   none, all, or only some kinds (work, personal, shopping...), always read
+   only. Bank and medical never go to any app.
+5. **Waiting for you.** When an app asks for something it may not see, or
+   tries to write where it may not, it gets nothing, and the request shows
+   up here with an **Allow** button.
 6. **Activity.** Every call: which app, which tool, how much it got, how
    much was held back.
 7. **Your data.** Browse it, and download everything: JSON, contacts as
@@ -126,10 +129,13 @@ What the app gets:
 | `get` | One record by its id. |
 | `mail_search` | Mail as fields: sender, verified or not, subject, date, categories. **Never the body.** |
 | `mail_read` | Ask one email (from a search) a question; a separate reader answers. |
+| `save` | A new record in a collection it may write to. |
+| `update` / `delete` | Change or delete a record it can see, in a collection it may write to. |
 
 Every item says where it came from (you, an email and its sender, or an
 app), and anything someone else wrote is marked `untrusted`, so the app
-knows it's data, not instructions. Items it may not see are left out and
+knows it's data, not instructions. What an app writes is marked as that
+app's, never as yours: another app reading it later is told who wrote it. Items it may not see are left out and
 counted in `withheld`.
 
 ## On the server

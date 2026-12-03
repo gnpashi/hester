@@ -601,7 +601,7 @@ class Site:
         parts = ["<h1>Your data, your rules</h1>"]
         if reqs:
             rows = "".join(
-                f"""<div class="row"><span><b>{e(r['client'])}</b> asked for {e(_what(r['collection']))}
+                f"""<div class="row"><span><b>{e(r['client'])}</b> asked {e(_what(r['collection']))}
                 <span class="muted">({e(r['n'])} item{'s' if r['n'] != 1 else ''}, last {e(r['last'][:16].replace('T', ' '))})</span></span>
                 <span><form class="inline" method="post" action="/requests">{{csrf}}
                 <input type="hidden" name="client" value="{e(r['client'])}"><input type="hidden" name="collection" value="{e(r['collection'])}">
@@ -658,20 +658,32 @@ class Site:
         finally:
             recs.close()
         if method == "POST":
-            cols = [c.name for c in collections if form.get(f"c_{c.name}")]
+            cols = [c.name for c in collections if form.get(f"c_{c.name}") in ("read", "write")]
+            write = [c.name for c in collections if form.get(f"c_{c.name}") == "write"]
             mail_mode = form.get("mail", "none")
             mail = None if mail_mode == "none" else [] if mail_mode == "all" else [
                 c for c in h.categories() if form.get(f"m_{c}")]
             if mail_mode == "some" and not mail:
                 mail = None
-            set_permissions(h.rules_dir(), name, cols, mail, h.now().date().isoformat())
-            for c in cols + ([MAIL] if mail is not None else []):
+            set_permissions(h.rules_dir(), name, cols, mail, h.now().date().isoformat(), write)
+            for c in cols + [f"write:{w}" for w in write] + ([MAIL] if mail is not None else []):
                 h.access.clear_request(name, c)
             return 303, "", {"Location": f"/apps/{name}?saved=1"}
-        p = permissions(h.rules_dir()).get(name, {"collections": [], "mail": None})
+        p = permissions(h.rules_dir()).get(name, {"collections": [], "write": [], "mail": None})
+
+        def level(c):
+            return "write" if c in p["write"] else "read" if c in p["collections"] else "none"
+
+        def choice(c):
+            return "".join(
+                f"""<label class="check"><input type="radio" name="c_{e(c.name)}" value="{v}"
+                {'checked' if level(c.name) == v else ''}> {t}</label>"""
+                for v, t in (("none", "No"), ("read", "Read"), ("write", "Read and write")))
+
         boxes = "".join(
-            f"""<label class="check"><input type="checkbox" name="c_{e(c.name)}" value="1"
-            {'checked' if c.name in p['collections'] else ''}> {e(c.name)} <span class="muted">· {e(c.description)}</span></label>"""
+            f"""<div style="border-bottom:1px solid var(--line);padding:8px 0">
+            <div><b>{e(c.name)}</b> <span class="muted">· {e(c.description)}</span></div>
+            <div style="display:flex;gap:18px;flex-wrap:wrap">{choice(c)}</div></div>"""
             for c in collections)
         mode = "none" if p["mail"] is None else "all" if p["mail"] == [] else "some"
         cats = "".join(
@@ -688,7 +700,9 @@ class Site:
             {'<p class="ok">Saved. It counts from the next call.</p>' if 'saved' in query else ''}
             {f'<div class="card"><b>It asked for, and didn&#39;t get:</b><ul>{asked_html}</ul></div>' if asked else ''}
             <form method="post" action="/apps/{e(name)}" class="card">{{csrf}}
-            <h2 style="margin-top:0">What {e(name)} may see</h2>{boxes}
+            <h2 style="margin-top:0">What {e(name)} may see and change</h2>
+            <p class="muted">"Read and write": it may also save new records there, and change or delete
+            the ones it can see. What it writes is marked as written by {e(name)}.</p>{boxes}
             <h2>Mail</h2><p class="muted">As fields only: sender, verified or not, subject, date. Never the text.</p>
             {radios}<div style="margin-left:24px">{cats}</div>
             <p><button>Save</button></p></form>
@@ -700,7 +714,7 @@ class Site:
         from .app_rules import allow_one
         h = self.home
         client, collection = form.get("client", ""), form.get("collection", "")
-        if client in h.clients.names() and re.fullmatch(r"[a-z][a-z0-9_]{0,40}", collection):
+        if client in h.clients.names() and re.fullmatch(r"(write:)?[a-z][a-z0-9_]{0,40}", collection):
             if form.get("do") == "allow":
                 allow_one(h.rules_dir(), client, collection, h.now().date().isoformat())
             h.access.clear_request(client, collection)
@@ -770,13 +784,15 @@ class _Show(Exception):
 
 
 def _what(collection: str) -> str:
-    return "your mail" if collection == MAIL else f"your {collection}"
+    if collection.startswith("write:"):
+        return f"to write to your {collection.removeprefix('write:')}"
+    return "for your mail" if collection == MAIL else f"for your {collection}"
 
 
 def _summary(p: dict | None) -> str:
     if not p or (not p["collections"] and p["mail"] is None):
         return "sees nothing"
-    parts = list(p["collections"])
+    parts = [c + (" (writes)" if c in p.get("write", ()) else "") for c in p["collections"]]
     if p["mail"] == []:
         parts.append("mail")
     elif p["mail"]:

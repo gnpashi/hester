@@ -52,6 +52,9 @@ DESTINATION_FIELD = {
     # A client app (over MCP) gets records or mail. The target is
     # "<client>/<collection>"; rules name the client, and may name collections.
     "share": "client",
+    # A client app saves, changes or deletes records in one collection. Same
+    # target; the label is the app's own (what it writes is never the owner's).
+    "app_write": "client",
     "run_skill": "host",  # a skill script that may send its input to these hosts
     "archive": None,  # the destination is the email itself
     "mark_read": None,
@@ -164,7 +167,7 @@ def effective_categories(label: Label) -> frozenset[str]:
 def _decide_one(policy: Policy, kind: str, target: str, label: Label) -> Decision:
     # An app gets even the owner's own words only by a rule: own_data: allow
     # is about what the owner sends, not what every connected app may read.
-    if label.is_empty and kind != "share" and (policy.own_data != ASK or kind not in OWN_DATA_ASKS):
+    if label.is_empty and kind not in ("share", "app_write") and (policy.own_data != ASK or kind not in OWN_DATA_ASKS):
         return Decision(ALLOW, (), "data has no source", target)
 
     cats = effective_categories(label) or frozenset({OWN})
@@ -215,7 +218,7 @@ def _decide_one(policy: Policy, kind: str, target: str, label: Label) -> Decisio
 def _destination_matches(rule: Rule, kind: str, target: str, label: Label) -> bool:
     if DESTINATION_FIELD[kind] is None:
         return True
-    if kind == "share":
+    if kind in ("share", "app_write"):
         client, _, collection = target.partition("/")
         return ((rule.client is None or client in rule.client)
                 and (rule.collection is None or collection in rule.collection))
@@ -374,8 +377,8 @@ def parse_rule(raw: object) -> Rule:
 
     collection = None
     if "collection" in body:
-        if "share" not in actions_set:
-            raise fail("'collection' only applies to share")
+        if not actions_set & {"share", "app_write"}:
+            raise fail("'collection' only applies to share and app_write")
         items = _parse_str_list(body["collection"], "collection", fail)
         if not items:
             raise fail("'collection' is empty; omit it to mean every collection")

@@ -153,34 +153,121 @@ def _env_set(folder: Path, key: str) -> bool:
 # ------------------------------------------------------------------ pages
 
 CSS = """
-:root{--bg:#fbfaf8;--fg:#1d1b19;--muted:#6b6560;--line:#e4dfd9;--card:#fff;--accent:#7a3fa0;--warn:#a33}
-@media (prefers-color-scheme:dark){:root{--bg:#171517;--fg:#eee9e4;--muted:#a39b94;--line:#35302f;
- --card:#211e21;--accent:#c79ae6;--warn:#f08a8a}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
- font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
-a{color:var(--accent)}main{max-width:760px;margin:0 auto;padding:24px 16px 64px}
-header{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;margin-bottom:8px;flex-wrap:wrap}
-a.brand{color:var(--fg);text-decoration:none;font-weight:700;font-size:20px}
-nav{display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:15px}
-nav a{color:var(--muted);text-decoration:none}nav a:hover{color:var(--fg)}
-nav button.plain{padding:4px 10px}
-h1{font-size:24px;margin:24px 0 8px}h2{font-size:18px;margin:28px 0 8px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:12px 0}
-.muted{color:var(--muted)}.warn{color:var(--warn)}.ok{color:#2e7d4f}
-label{display:block;margin:10px 0 4px;font-weight:600}
-input[type=text],input[type=password],input[type=email],select{width:100%;padding:9px 10px;font:inherit;
- border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+:root{--bg:#f6f5f2;--side:#fbfaf8;--fg:#1b1a1f;--text:#4a4651;--muted:#5f5b66;--line:#e4e1da;--soft:#efece6;
+ --card:#fff;--accent:#5a4a8f;--accent-ink:#fff;--accent-soft:#eeeaf6;--accent-text:#3d3070;--logo:#8e7fb8;
+ --warn:#a3332c;--warn-soft:#fbe4e1;--wait:#7a4b00;--wait-soft:#fbebc8;--ok:#2f7a4d;--vault:#1f1d24;--vault-text:#cfcbd6}
+@media (prefers-color-scheme:dark){:root{--bg:#151418;--side:#1a191e;--fg:#eeebf2;--text:#cfcbd6;--muted:#a7a2b0;
+ --line:#2e2c34;--soft:#26242b;--card:#1e1c22;--accent:#a596d6;--accent-ink:#151418;--accent-soft:#2c2740;
+ --accent-text:#d6ccf5;--warn:#f0938b;--warn-soft:#3a2220;--wait:#f3c46b;--wait-soft:#3a2e14;--ok:#7fd09b;
+ --vault:#0e0d11;--vault-text:#b9b4c2}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--accent)}
+.shell{min-height:100vh;display:flex;flex-wrap:wrap;align-items:stretch}
+.side{flex:1 1 220px;max-width:100%;padding:24px 16px;border-right:1px solid var(--line);background:var(--side);
+ display:flex;flex-direction:column;gap:22px}
+.brand{display:flex;align-items:center;gap:10px;color:var(--fg);text-decoration:none}
+.brand svg{width:40px;height:40px;flex:none}
+.brand span{font:700 21px/1 "Space Grotesk",ui-rounded,system-ui,sans-serif;letter-spacing:-.01em}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav a{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:10px;color:var(--text);text-decoration:none}
+.nav a:hover{background:var(--soft);color:var(--fg)}
+.nav a[aria-current=page]{background:var(--accent-soft);color:var(--accent-text);font-weight:600}
+.nav svg{width:18px;height:18px;flex:none}
+.side-foot{margin-top:auto}
+.main{flex:999 1 560px;min-width:0;padding:40px 44px 72px}
+.content{max-width:900px}
+.solo{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:40px 16px}
+.solo-in{width:100%;max-width:440px}
+.solo .brand{justify-content:center;flex-direction:column;gap:12px;margin-bottom:8px}
+.solo .brand svg{width:72px;height:72px}
+.solo h1{text-align:center}
+h1{font:600 34px/1.15 "Space Grotesk",ui-rounded,system-ui,sans-serif;letter-spacing:-.02em;margin:0 0 8px}
+h2{font:600 19px/1.3 "Space Grotesk",ui-rounded,system-ui,sans-serif;margin:32px 0 10px;display:flex;align-items:center;gap:10px}
+.lead{color:var(--text);margin:0 0 8px;max-width:640px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px 20px;margin:12px 0}
+.card .row+.row{border-top:1px solid var(--soft);padding-top:10px;margin-top:10px}
+.card.list{padding:0;overflow:hidden}
+.item{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;padding:15px 20px}
+.item+.item{border-top:1px solid var(--soft)}
+.item.foot{background:var(--side)}
+.name{font-weight:600;font-size:16px;color:var(--fg);text-decoration:none}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.chip{font-size:13px;padding:3px 10px;border-radius:999px;background:var(--soft);color:var(--text)}
+.chip.w{background:var(--accent-soft);color:var(--accent-text)}
+.badge{font:600 13px/1.6 Inter,system-ui,sans-serif;padding:0 9px;border-radius:999px;background:var(--wait-soft);color:var(--wait)}
+.vault{display:flex;gap:14px;align-items:flex-start;padding:18px 20px;border-radius:16px;background:var(--vault);color:#f1eff4;margin:28px 0}
+.vault p{margin:4px 0 0;color:var(--vault-text);font-size:14px}.vault svg{flex:none;margin-top:2px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.tile{display:flex;flex-direction:column;gap:2px;padding:15px 18px;border-radius:14px;border:1px solid var(--line);
+ background:var(--card);color:var(--fg);text-decoration:none}
+.tile:hover{border-color:var(--accent)}.tile small{color:var(--muted);font-size:13px}.tile b{font-weight:600}
+.muted{color:var(--muted)}.warn{color:var(--warn)}.ok{color:var(--ok)}
+label{display:block;margin:12px 0 4px;font-weight:600}
+input[type=text],input[type=password],input[type=email],select{width:100%;padding:10px 12px;font:inherit;
+ border:1px solid var(--line);border-radius:10px;background:var(--side);color:var(--fg)}
+input:focus,select:focus,button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .check{display:flex;gap:8px;align-items:center;font-weight:400;margin:6px 0}
-button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);
- color:#fff;cursor:pointer}button.plain{background:transparent;color:var(--accent)}
-button.danger{background:transparent;border-color:var(--warn);color:var(--warn)}
+input[type=radio],input[type=checkbox]{accent-color:var(--accent);width:17px;height:17px}
+button{font:inherit;font-weight:600;font-size:14px;padding:9px 16px;border-radius:10px;border:1px solid var(--accent);
+ background:var(--accent);color:var(--accent-ink);cursor:pointer}
+button.plain{background:transparent;color:var(--accent);border-color:var(--line);font-weight:500}
+button.danger{background:transparent;border-color:var(--warn);color:var(--warn);font-weight:500}
+.side button.plain{width:100%;text-align:left;color:var(--text)}
 form.inline{display:inline}
-table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:6px 8px;
- border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:600}
-code,pre{font:13px ui-monospace,Consolas,monospace;background:var(--bg);border:1px solid var(--line);
- border-radius:6px}code{padding:1px 5px}pre{padding:10px;overflow-x:auto;white-space:pre-wrap;word-break:break-all}
+.seg{display:inline-flex;padding:3px;gap:2px;border-radius:12px;background:var(--soft)}
+.seg label{margin:0;position:relative;padding:7px 14px;border-radius:9px;font-weight:500;font-size:14px;color:var(--text);cursor:pointer;white-space:nowrap}
+.seg input{position:absolute;opacity:0;width:1px;height:1px}
+.seg label:has(input:checked){background:var(--card);color:var(--fg);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.seg label.w:has(input:checked),.seg label.r:has(input:checked){background:var(--accent);color:var(--accent-ink)}
+.seg label:has(input:focus-visible){outline:2px solid var(--accent)}
+.coll{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;padding:13px 20px}
+.coll+.coll{border-top:1px solid var(--soft)}
+.cat{border-radius:14px;padding:14px 18px;margin:10px 0;border:1px solid var(--line);background:var(--card)}
+.cat.locked{background:var(--vault);color:#f1eff4;border-color:var(--vault)}
+.cat.locked code{background:#34313b;border-color:#34313b;color:#f1eff4}.cat.locked .muted{color:var(--vault-text)}
+.cat.locked input[type=text]{background:#2a2730;border-color:#4a4651;color:#f1eff4}
+.cat.locked button.plain{color:#e3dcf7;border-color:#4a4651}.cat button.plain{padding:5px 10px}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:8px 10px;
+ border-bottom:1px solid var(--soft);vertical-align:top}th{color:var(--muted);font-weight:600}
+code,pre{font:13px ui-monospace,Consolas,monospace;background:var(--soft);border:1px solid var(--line);
+ border-radius:6px}code{padding:1px 6px}pre{padding:10px 12px;overflow-x:auto;white-space:pre-wrap;word-break:break-all}
 .row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.or{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:13px;margin:16px 0}
+.or:before,.or:after{content:"";flex:1;height:1px;background:var(--line)}
+@media (max-width:700px){.side{border-right:0;border-bottom:1px solid var(--line);padding:16px}
+ .nav{flex-direction:row;flex-wrap:wrap}.side-foot{margin-top:0}.side button.plain{width:auto}.main{padding:28px 16px 56px}h1{font-size:28px}}
 """
+
+# Hester's logo (assets/logo.svg), inline: no extra request, and it takes the page's colors.
+LOGO = (
+    '<svg viewBox="332 72 360 360" aria-hidden="true"><defs>'
+    '<path id="hl-hair" d="M372 315 A140 128 0 0 1 652 315 C590 312 530 296 512 252 C494 296 434 312 372 315 Z"/>'
+    '<mask id="hl-gap" maskUnits="userSpaceOnUse" x="322" y="80" width="380" height="380">'
+    '<rect x="322" y="80" width="380" height="380" fill="#fff"/>'
+    '<use href="#hl-hair" fill="#000" stroke="#000" stroke-width="18" stroke-linejoin="round"/></mask></defs>'
+    '<g fill="var(--logo)"><circle cx="512" cy="170" r="58" mask="url(#hl-gap)"/><use href="#hl-hair"/>'
+    '<circle cx="450" cy="336" r="11"/><circle cx="575" cy="336" r="11"/></g>'
+    '<g fill="none" stroke="var(--logo)" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M404 355 L496 355 A46 42 0 0 1 404 355 Z" stroke-width="9"/>'
+    '<path d="M529 355 L621 355 A46 42 0 0 1 529 355 Z" stroke-width="9"/>'
+    '<path d="M496 353 Q512 343 529 353" stroke-width="8"/></g></svg>')
+
+_I = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+      'stroke-linejoin="round" aria-hidden="true">')
+ICONS = {
+    "home": _I + '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
+    "mail": _I + '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>',
+    "data": _I + '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>',
+    "activity": _I + '<path d="M3 12h4l3-8 4 16 3-8h4"/></svg>',
+    "lock": _I + '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+    "shield": ('<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#c9b8f2" stroke-width="2" '
+               'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 '
+               '8.3-8 9-4.6-.7-8-4.5-8-9V6z"/></svg>'),
+}
+NAV = (("/", "Home", "home"), ("/categories", "Mail categories", "mail"), ("/data", "Your data", "data"),
+       ("/activity", "Activity", "activity"), ("/security", "Signing in", "lock"))
+
 
 
 def e(x: Any) -> str:
@@ -189,13 +276,19 @@ def e(x: Any) -> str:
 
 
 def page(title: str, body: str, *, nav: bool = True) -> str:
-    links = ('<nav><a href="/">Home</a><a href="/data">Your data</a><a href="/activity">Activity</a>'
-             '<form class="inline" method="post" action="/logout">{csrf}<button class="plain">Sign out</button>'
-             '</form></nav>') if nav else ""
-    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    head = (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<title>{e(title)} · Hester</title><style>{CSS}</style></head><body><main>'
-            f'<header><a class="brand" href="/">Hester</a>{links}</header>{body}</main></body></html>')
+            f'<title>{e(title)} · Hester</title><style>{CSS}</style></head><body>')
+    if not nav:
+        return (head + f'<main class="solo"><div class="solo-in"><div class="brand">{LOGO}<span>Hester</span></div>'
+                f'{body}</div></main></body></html>')
+    links = "".join(
+        f'<a href="{href}"{" aria-current=page" if title == label else ""}>{ICONS[icon]}{label}</a>'
+        for href, label, icon in NAV)
+    return (head + f'<div class="shell"><aside class="side"><a class="brand" href="/">{LOGO}<span>Hester</span></a>'
+            f'<nav class="nav" aria-label="Hester">{links}</nav>'
+            '<form class="side-foot" method="post" action="/logout">{csrf}<button class="plain">Sign out</button></form>'
+            f'</aside><main class="main"><div class="content">{body}</div></main></div></body></html>')
 
 
 # ------------------------------------------------------------------ the site
@@ -268,20 +361,26 @@ class Site:
         acc = self.home.access
         parts = ["<h1>Sign in</h1>"]
         if message:
-            parts.append(f'<p class="warn">{e(message)}</p>')
-        if acc.has_password():
-            parts.append("""<div class="card"><form method="post" action="/login">
-                <label for="pw">Password</label>
-                <input type="password" id="pw" name="password" autocomplete="current-password" autofocus required>
-                <p><button>Sign in</button></p></form></div>""")
+            parts.append(f'<p class="warn" style="text-align:center">{e(message)}</p>')
+        inner = []
         if self.passkey_site() and acc.passkeys():
-            parts.append("""<div class="card"><button type="button" id="pk">Sign in with a passkey</button>
-                <span id="pkmsg" class="muted"></span>
+            inner.append("""<button type="button" id="pk" style="width:100%;padding:12px">Sign in with a passkey</button>
+                <p id="pkmsg" class="muted" style="margin:6px 0 0"></p>
                 <form id="pkf" method="post" action="/login/passkey" hidden>
-                <input name="cred"><input name="client"><input name="auth"><input name="sig"></form></div>"""
+                <input name="cred"><input name="client"><input name="auth"><input name="sig"></form>"""
                          + PASSKEY_SIGN_IN_JS)
-        parts.append("""<div class="card"><p class="muted">Or, on the server, get a one-time link:</p>
-            <pre>./hester link</pre></div>""")
+        if acc.has_password():
+            if inner:
+                inner.append('<div class="or">or</div>')
+            kind = "plain" if inner else ""
+            inner.append(f"""<form method="post" action="/login" style="margin:0">
+                <label for="pw" style="margin-top:0">Password</label>
+                <input type="password" id="pw" name="password" autocomplete="current-password" autofocus required>
+                <p style="margin:12px 0 0"><button class="{kind}" style="width:100%;padding:11px">Sign in</button></p></form>""")
+        if inner:
+            parts.append('<div class="card" style="padding:22px">' + "".join(inner) + "</div>")
+        parts.append("""<div class="card" style="background:var(--soft)"><p class="muted" style="margin:0 0 8px">
+            Or, on the server, get a one-time link:</p><pre style="margin:0;background:var(--card)">./hester link</pre></div>""")
         return page("Sign in", "".join(parts), nav=False)
 
     def _login(self, method, path, query, form, now):
@@ -616,36 +715,39 @@ class Site:
         cfg = h.cfg()
         perms = permissions(h.rules_dir())
         apps = h.clients.names()
-        reqs = h.access.requests()
-        parts = ["<h1>Your data, your rules</h1>"]
+        reqs = [r for r in h.access.requests() if r["client"] in apps]
+        parts = ["""<h1>Your data, your rules</h1><p class="lead">Apps reach your data only through Hester,
+            and get only what you allow here.</p>"""]
         if reqs:
             rows = "".join(
-                f"""<div class="row"><span><b>{e(r['client'])}</b> asked {e(_what(r['collection']))}
-                <span class="muted">({e(r['n'])} item{'s' if r['n'] != 1 else ''}, last {e(r['last'][:16].replace('T', ' '))})</span></span>
-                <span><form class="inline" method="post" action="/requests">{{csrf}}
+                f"""<div class="item"><div><div><b>{e(r['client'])}</b> asked {e(_what(r['collection']))}</div>
+                <div class="muted" style="font-size:13px">It got nothing · {e(r['n'])} item{'s' if r['n'] != 1 else ''}
+                · last {e(r['last'][:16].replace('T', ' '))}</div></div>
+                <form class="inline" method="post" action="/requests">{{csrf}}
                 <input type="hidden" name="client" value="{e(r['client'])}"><input type="hidden" name="collection" value="{e(r['collection'])}">
-                <button name="do" value="allow">Allow</button> <button class="plain" name="do" value="dismiss">Dismiss</button></form></span></div>"""
-                for r in reqs if r["client"] in apps)
-            if rows:
-                parts.append(f'<h2>Waiting for you</h2><div class="card">{rows}</div>')
+                <button name="do" value="allow">Allow</button> <button class="plain" name="do" value="dismiss">Dismiss</button></form></div>"""
+                for r in reqs)
+            parts.append(f'<h2>Waiting for you <span class="badge">{len(reqs)}</span></h2><div class="card list">{rows}</div>')
         app_rows = "".join(
-            f"""<div class="row"><span><a href="/apps/{e(n)}"><b>{e(n)}</b></a>
-            <span class="muted"> · {e(_summary(perms.get(n)))}</span></span>
-            <a href="/apps/{e(n)}">Change</a></div>""" for n in apps) or '<p class="muted">No apps yet.</p>'
-        parts.append(f"""<h2>Apps</h2><div class="card">{app_rows}
-            <form method="post" action="/apps" class="row" style="margin-top:12px">{{csrf}}
-            <input type="text" name="name" placeholder="name, e.g. hermes" style="flex:1" required>
+            f"""<div class="item"><div><a class="name" href="/apps/{e(n)}">{e(n)}</a>
+            <div class="chips">{_chips(perms.get(n))}</div></div>
+            <a href="/apps/{e(n)}">Change</a></div>""" for n in apps) or '<div class="item muted">No apps yet.</div>'
+        parts.append(f"""<h2>Apps</h2><div class="card list">{app_rows}
+            <form method="post" action="/apps" class="item foot">{{csrf}}
+            <label for="newapp" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">App name</label>
+            <input type="text" id="newapp" name="name" placeholder="Name a new app, e.g. hermes" style="flex:1 1 220px;width:auto" required>
             <button>Add an app</button></form></div>""")
+        parts.append(f"""<div class="vault">{ICONS['shield']}<div><b>Always held back</b><p>Bank and medical mail
+            never goes to any app, and neither does mail from a sender you haven't put in a category. Apps never
+            see the text of an email.</p></div></div>""")
         src = cfg.get("source", {})
-        ai = "set" if self._ai_set() else "not set (mail_read is off)"
-        parts.append(f"""<h2>Settings</h2><div class="card">
-            <div class="row"><span>Mailbox: <b>{e(src.get('user'))}</b></span><a href="/setup/mail">Change</a></div>
-            <div class="row"><span>AI key: {e(ai)}</span><a href="/setup/ai">Change</a></div>
-            <div class="row"><span>Mail categories: who counts as bank, work, shopping...</span><a href="/categories">Change</a></div>
-            <div class="row"><span>Signing in: {e(self._sign_in_summary())}</span><a href="/security">Change</a></div>
-            <div class="row"><span class="muted">Bank and medical data never goes to any app, and neither
-            does mail from senders you haven't put in a category.</span></div>
-            </div><form method="post" action="/logout-all">{{csrf}}<button class="danger">Sign out everywhere</button></form>""")
+        ai = "Set" if self._ai_set() else "Not set · mail_read is off"
+        parts.append(f"""<h2>Settings</h2><div class="tiles">
+            <a class="tile" href="/setup/mail"><small>Mailbox</small><b>{e(src.get('user'))}</b></a>
+            <a class="tile" href="/setup/ai"><small>AI key</small><b>{e(ai)}</b></a>
+            <a class="tile" href="/categories"><small>Mail categories</small><b>Who counts as bank, work, shopping</b></a>
+            <a class="tile" href="/security"><small>Signing in</small><b>{e(self._sign_in_summary())}</b></a>
+            </div><form method="post" action="/logout-all" style="margin-top:20px">{{csrf}}<button class="danger">Sign out everywhere</button></form>""")
         return page("Home", "".join(parts))
 
     # ---------------------------------------------------------- mail categories
@@ -729,21 +831,22 @@ class Site:
                 <input type="hidden" name="value" value="{e(v)}"><code>{e(v)}</code>
                 <button class="plain" title="Take it out" aria-label="Take {e(v)} out of {e(c)}">×</button></form> """
                 for v, _ in entries) or '<span class="muted">nobody yet</span>'
-            note = ' <span class="warn">· never to any app</span>' if c in PROTECTED else ""
+            note = ' <span class="muted" style="font-weight:400">· never to any app</span>' if c in PROTECTED else ""
             remove = "" if c in PROTECTED else f"""<form class="inline" method="post" action="/categories">{{csrf}}
                 <input type="hidden" name="do" value="remove"><input type="hidden" name="category" value="{e(c)}">
                 <button class="plain">Remove the category</button></form>"""
-            blocks.append(f"""<div style="border-bottom:1px solid var(--line);padding:10px 0">
-                <div class="row"><b>{e(c)}{note}</b>{remove}</div><div>{items}</div>
+            lock = ICONS["lock"].replace("<svg ", '<svg width="16" height="16" style="vertical-align:-2px" ') + " " if c in PROTECTED else ""
+            blocks.append(f"""<div class="cat{' locked' if c in PROTECTED else ''}">
+                <div class="row"><b>{lock}{e(c)}{note}</b>{remove}</div><div>{items}</div>
                 <form method="post" action="/categories" class="row" style="margin-top:6px;justify-content:flex-start;gap:8px">{{csrf}}
                 <input type="hidden" name="do" value="put"><input type="hidden" name="category" value="{e(c)}">
                 <input type="text" name="value" placeholder="a domain (bank.co.il) or an address" style="flex:1;min-width:200px">
                 <button class="plain">Add</button></form></div>""")
-        parts.append(f"""<h2>Categories</h2><div class="card">{''.join(blocks)}
-            <form method="post" action="/categories" class="row" style="margin-top:12px">{{csrf}}
+        parts.append(f"""<h2>Categories</h2>{''.join(blocks)}
+            <form method="post" action="/categories" class="row card" style="margin-top:12px">{{csrf}}
             <input type="hidden" name="do" value="add">
             <input type="text" name="name" placeholder="a new category, e.g. school" style="flex:1" required>
-            <button>Add a category</button></form></div>""")
+            <button>Add a category</button></form>""")
         parts.append("""<p class="muted">A domain covers its subdomains too (bank.co.il covers mail.bank.co.il).
             Shared providers like gmail.com go by exact address. Apps can't change any of this.</p>""")
         return 200, page("Mail categories", "".join(parts)), {}
@@ -797,14 +900,14 @@ class Site:
 
         def choice(c):
             return "".join(
-                f"""<label class="check"><input type="radio" name="c_{e(c.name)}" value="{v}"
-                {'checked' if level(c.name) == v else ''}> {t}</label>"""
+                f"""<label class="{v[0]}"><input type="radio" name="c_{e(c.name)}" value="{v}"
+                {'checked' if level(c.name) == v else ''}>{t}</label>"""
                 for v, t in (("none", "No"), ("read", "Read"), ("write", "Read and write")))
 
         boxes = "".join(
-            f"""<div style="border-bottom:1px solid var(--line);padding:8px 0">
-            <div><b>{e(c.name)}</b> <span class="muted">· {e(c.description)}</span></div>
-            <div style="display:flex;gap:18px;flex-wrap:wrap">{choice(c)}</div></div>"""
+            f"""<fieldset class="coll" style="margin:0;border:0">
+            <legend style="float:left;padding:0"><b>{e(c.name)}</b><br><span class="muted" style="font-size:13px">{e(c.description)}</span></legend>
+            <div class="seg">{choice(c)}</div></fieldset>"""
             for c in collections)
         mode = "none" if p["mail"] is None else "all" if p["mail"] == [] else "some"
         cats = "".join(
@@ -910,15 +1013,16 @@ def _what(collection: str) -> str:
     return "for your mail" if collection == MAIL else f"for your {collection}"
 
 
-def _summary(p: dict | None) -> str:
+def _chips(p: dict | None) -> str:
     if not p or (not p["collections"] and p["mail"] is None):
-        return "sees nothing"
-    parts = [c + (" (writes)" if c in p.get("write", ()) else "") for c in p["collections"]]
+        return '<span class="chip">sees nothing yet</span>'
+    out = [f'<span class="chip w">{e(c)} · read and write</span>' if c in p.get("write", ())
+           else f'<span class="chip">{e(c)} · read</span>' for c in p["collections"]]
     if p["mail"] == []:
-        parts.append("mail")
+        out.append('<span class="chip">mail · all sorted</span>')
     elif p["mail"]:
-        parts.append("mail (" + ", ".join(p["mail"]) + ")")
-    return "sees " + ", ".join(parts)
+        out.append(f'<span class="chip">mail · {e(", ".join(p["mail"]))}</span>')
+    return "".join(out)
 
 
 def _from_text(o: dict) -> str:

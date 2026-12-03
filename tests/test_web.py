@@ -146,7 +146,7 @@ def test_an_app_sees_only_what_is_ticked(home):
     rules = yaml.safe_load((home.rules_dir() / "apps.yaml").read_text(encoding="utf-8"))["rules"]
     assert {r["id"] for r in rules} == {"app-hermes", "app-hermes-mail"}
     assert rules[1]["allow"]["categories"] == ["work"]
-    assert "sees contacts, mail (work)" in b.get("/")[1]
+    assert all(t in b.get("/")[1] for t in ("contacts · read", "mail · work"))
 
     # removed: the token stops, the rules go
     b.post("/apps/hermes/remove", {})
@@ -243,7 +243,7 @@ def test_read_or_read_and_write_per_collection(home):
     assert home.gate.call("hermes", "save", {"collection": "tasks", "data": {"text": "x"}})["done"]
     assert not home.gate.call("hermes", "save", {"collection": "contacts", "data": {"name": "x"}})["done"]
     _, body, _ = b.get("/")
-    assert "tasks (writes)" in body and "hermes</b> asked to write to your contacts" in body
+    assert "tasks · read and write" in body and "hermes</b> asked to write to your contacts" in body
     b.post("/requests", {"client": "hermes", "collection": "write:contacts", "do": "allow"})
     assert permissions(home.rules_dir())["hermes"]["write"] == ["contacts", "tasks"]
     assert home.gate.call("hermes", "save", {"collection": "contacts", "data": {"name": "x"}})["done"]

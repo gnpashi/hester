@@ -110,7 +110,7 @@ def test_a_password_set_on_the_website_signs_you_in(home):  # noqa: F811
     b.post("/security/password", {"new": "correct horse battery", "again": "correct horse battery"})
     assert home.access.has_password()
     _, body, _ = b.get("/")
-    assert "Signing in: password, a link from the server" in body
+    assert "<small>Signing in</small><b>password, a link from the server</b>" in body
 
     site = Site(home)
     _, body, _ = site.respond("GET", "/signed-out", {}, {}, None, True)

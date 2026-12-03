@@ -109,7 +109,7 @@ def test_a_password_set_on_the_website_signs_you_in(home):  # noqa: F811
     assert "12 characters" in body and not home.access.has_password()
     b.post("/security/password", {"new": "correct horse battery", "again": "correct horse battery"})
     assert home.access.has_password()
-    _, body, _ = b.get("/")
+    _, body, _ = b.get("/settings")
     assert "<small>Signing in</small><b>password, a link from the server</b>" in body
 
     site = Site(home)

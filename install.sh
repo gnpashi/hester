@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Hester: install on a Linux server (Ubuntu/Debian) with one command. It asks
-# nothing, so an agent (like Hermes) can run it for you:
+# Hester: install on your own Linux server (Ubuntu/Debian) with one command.
+# It asks nothing:
 #
 #   curl -fsSL https://raw.githubusercontent.com/gnpashi/hester-mcp/main/install.sh | bash
 #

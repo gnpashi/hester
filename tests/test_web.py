@@ -31,6 +31,7 @@ def home(tmp_path, monkeypatch):
     clock = {"now": NOW}
     h = Home(tmp_path / "data", checks=checks, now=lambda: clock["now"])
     h.clock = clock
+    monkeypatch.setattr(h, "_mail_search", lambda **q: [])  # an empty mailbox, never the network
     return h
 
 
@@ -106,6 +107,8 @@ def test_setup_from_the_website(home):
     status, _, extra = b.post("/setup/ai", {"provider": "openrouter", "key": "sk-or-good"})
     assert status == 303 and "OPENROUTER_API_KEY=sk-or-good" in (home.folder / ".env").read_text(encoding="utf-8")
     status, body, _ = b.get("/")
+    assert status == 200 and "Welcome to Hester" in body  # the first-run checklist
+    status, body, _ = b.get("/settings")
     assert status == 200 and "me@gmail.com" in body and PASSWORD not in body and "sk-or-good" not in body
 
 

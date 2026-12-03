@@ -26,8 +26,7 @@ there what each app may see.
 
 ## Install
 
-On a Linux server (a $6 VPS is enough), one command that asks nothing, so
-your agent can run it for you ("install Hester on this server"):
+On your own Linux server (a $6 VPS is enough), one command that asks nothing:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/gnpashi/hester-mcp/main/install.sh | bash
@@ -42,15 +41,15 @@ and prints a **one-time link** to her website. Open it within 15 minutes.
   `ssh -L 8765:127.0.0.1:8765 <server>`, then open the link. Or open it
   another way (below).
 
-If your agent ran the install, the link went to it first, and it can pass
-it to you. A link works once: when you sign in with it, nobody else can. If it
-says it was already used and you didn't use it, get a new one
-(`./hester link` on the server), sign in, and press "Sign out everywhere".
+A link works once: when you sign in with it, nobody else can. If it says it
+was already used and you didn't use it, get a new one (`./hester link` on the
+server), sign in, and press "Sign out everywhere" (Settings).
 
-After that, set a **password** on the site (Settings > Signing in), and, when
-the site is on HTTPS, add a **passkey** (fingerprint, face or your device's
-PIN), so you don't need the server to sign in. A link from the server always
-works too. Lost the password or a device? `./hester reset-login` on the server
+The home page then walks you through the rest: a **password** (so you don't
+need the server to sign in), your first app (Hermes, Claude or any MCP app,
+each with its own key), and sorting the senders whose mail apps may see. When
+the site is on HTTPS, add a **passkey** too (fingerprint, face or your
+device's PIN; Settings > Signing in). A link from the server always works too. Lost the password or a device? `./hester reset-login` on the server
 removes the password, the passkeys and every session, and gives you a link.
 
 ## Opening the website

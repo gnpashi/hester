@@ -203,6 +203,19 @@ h2{font:600 19px/1.3 "Space Grotesk",ui-rounded,system-ui,sans-serif;margin:32px
  background:var(--card);color:var(--fg);text-decoration:none}
 .tile:hover{border-color:var(--accent)}.tile small{color:var(--muted);font-size:13px}.tile b{font-weight:600}
 .muted{color:var(--muted)}.warn{color:var(--warn)}.ok{color:var(--ok)}
+.steps{counter-reset:step}.step{display:flex;gap:14px;align-items:flex-start;padding:15px 20px}
+.step+.step{border-top:1px solid var(--soft)}
+.dot{flex:none;width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+ font-weight:700;font-size:14px;background:var(--accent-soft);color:var(--accent-text)}
+.step.done .dot{background:var(--ok);color:#fff}.step.done .step-t{color:var(--muted)}
+.step-b{flex:1;min-width:0}.step-t{font-weight:600}.step p{margin:2px 0 0;color:var(--text);font-size:14px}
+.step .go{flex:none;align-self:center}
+a.btn{display:inline-block;font-weight:600;font-size:14px;padding:9px 16px;border-radius:10px;
+ background:var(--accent);color:var(--accent-ink);text-decoration:none;white-space:nowrap}
+a.btn.plain{background:transparent;color:var(--accent);border:1px solid var(--line)}
+.bar{height:6px;border-radius:99px;background:var(--soft);overflow:hidden;margin:8px 0 0}
+.bar i{display:block;height:100%;background:var(--accent)}
+.stats{display:flex;gap:22px;flex-wrap:wrap;font-size:14px;color:var(--text)}.stats b{color:var(--fg);font-size:18px}
 label{display:block;margin:12px 0 4px;font-weight:600}
 input[type=text],input[type=password],input[type=email],select{width:100%;padding:10px 12px;font:inherit;
  border:1px solid var(--line);border-radius:10px;background:var(--side);color:var(--fg)}
@@ -261,12 +274,16 @@ ICONS = {
     "data": _I + '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>',
     "activity": _I + '<path d="M3 12h4l3-8 4 16 3-8h4"/></svg>',
     "lock": _I + '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+    "gear": _I + '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+    "check": ('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" '
+              'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>'),
     "shield": ('<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#c9b8f2" stroke-width="2" '
                'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 '
                '8.3-8 9-4.6-.7-8-4.5-8-9V6z"/></svg>'),
 }
-NAV = (("/", "Home", "home"), ("/categories", "Mail categories", "mail"), ("/data", "Your data", "data"),
-       ("/activity", "Activity", "activity"), ("/security", "Signing in", "lock"))
+NAV = (("/", "Home", "home", ()), ("/categories", "Mail categories", "mail", ()),
+       ("/data", "Your data", "data", ()), ("/activity", "Activity", "activity", ()),
+       ("/settings", "Settings", "gear", ("Signing in", "Mailbox", "AI")))
 
 
 
@@ -283,8 +300,8 @@ def page(title: str, body: str, *, nav: bool = True) -> str:
         return (head + f'<main class="solo"><div class="solo-in"><div class="brand">{LOGO}<span>Hester</span></div>'
                 f'{body}</div></main></body></html>')
     links = "".join(
-        f'<a href="{href}"{" aria-current=page" if title == label else ""}>{ICONS[icon]}{label}</a>'
-        for href, label, icon in NAV)
+        f'<a href="{href}"{" aria-current=page" if title == label or title in more else ""}>{ICONS[icon]}{label}</a>'
+        for href, label, icon, more in NAV)
     return (head + f'<div class="shell"><aside class="side"><a class="brand" href="/">{LOGO}<span>Hester</span></a>'
             f'<nav class="nav" aria-label="Hester">{links}</nav>'
             '<form class="side-foot" method="post" action="/logout">{csrf}<button class="plain">Sign out</button></form>'
@@ -572,6 +589,8 @@ class Site:
             return self._categories(method, form, query)
         if path == "/activity":
             return 200, self._activity(), {}
+        if path == "/settings":
+            return 200, self._settings(), {}
         if path == "/data":
             return 200, self._data(), {}
         m = re.fullmatch(r"/data/([a-z][a-z0-9_]{0,40})", path)
@@ -708,50 +727,160 @@ class Site:
 
     # ---------------------------------------------------------- home
 
+    def _steps(self, perms: dict, used: set[str]) -> list[tuple[bool, str, str, str, str]]:
+        """The first-run checklist: (done, title, text, link, button)."""
+        h = self.home
+        acc = h.access
+        apps = h.clients.names()
+        sorted_any = False
+        try:
+            from .categories import read_raw
+            sorted_any = any(v for body in read_raw(h.categories_path()).values() for v in body.values())
+        except Exception:
+            pass
+        first = next(iter(apps), None)
+        return [
+            (True, "Connect your mailbox", "Hester reads it only when an app you allowed asks.", "/setup/mail", "Change"),
+            (acc.has_password() or bool(acc.passkeys()), "Set a password",
+             "So you can sign in without a link from the server. With HTTPS, add a passkey too.",
+             "/security", "Set it"),
+            (bool(used), "Connect your first app",
+             "Hermes, Claude or any app that speaks MCP. It gets its own key and sees nothing until you allow it.",
+             f"/apps/{first}" if first and not used else "#add", "Connect"),
+            (sorted_any, "Sort your senders",
+             "Mail goes to apps only from senders you put in a category. Bank and medical never go.",
+             "/categories", "Sort"),
+        ]
+
+    def _today(self) -> dict[str, dict]:
+        """Per app, since midnight: calls, items given, items held back."""
+        from . import log as flowlog
+        from .config import log_path
+        day = self.home.now().date().isoformat()
+        out: dict[str, dict] = {}
+        for x in flowlog.read(log_path(self.home._need())):
+            if x.get("type") != "share" or not str(x.get("ts", "")).startswith(day):
+                continue
+            t = out.setdefault(x["client"], {"calls": 0, "given": 0, "withheld": 0, "last": ""})
+            t["calls"] += 1
+            t["given"] += int(x.get("given") or 0)
+            t["withheld"] += int(x.get("withheld") or 0)
+            t["last"] = x["ts"]
+        return out
+
+    def _used(self) -> set[str]:
+        """Apps that have called Hester at least once."""
+        from . import log as flowlog
+        from .config import log_path
+        return {x["client"] for x in flowlog.read(log_path(self.home._need())) if x.get("type") == "share"}
+
     def _home(self) -> str:
         from .app_rules import permissions
         h = self.home
-        cfg = h.cfg()
         perms = permissions(h.rules_dir())
         apps = h.clients.names()
-        reqs = [r for r in h.access.requests() if r["client"] in apps]
-        parts = ["""<h1>Your data, your rules</h1><p class="lead">Apps reach your data only through Hester,
-            and get only what you allow here.</p>"""]
-        if reqs:
+        used = self._used()
+        steps = self._steps(perms, used)
+        parts = []
+        if not all(done for done, *_ in steps):
+            n_done = sum(done for done, *_ in steps)
             rows = "".join(
-                f"""<div class="item"><div><div><b>{e(r['client'])}</b> asked {e(_what(r['collection']))}</div>
-                <div class="muted" style="font-size:13px">It got nothing · {e(r['n'])} item{'s' if r['n'] != 1 else ''}
-                · last {e(r['last'][:16].replace('T', ' '))}</div></div>
-                <form class="inline" method="post" action="/requests">{{csrf}}
-                <input type="hidden" name="client" value="{e(r['client'])}"><input type="hidden" name="collection" value="{e(r['collection'])}">
-                <button name="do" value="allow">Allow</button> <button class="plain" name="do" value="dismiss">Dismiss</button></form></div>"""
-                for r in reqs)
-            parts.append(f'<h2>Waiting for you <span class="badge">{len(reqs)}</span></h2><div class="card list">{rows}</div>')
+                f"""<div class="step{' done' if done else ''}"><div class="dot">{ICONS['check'] if done else i}</div>
+                <div class="step-b"><div class="step-t">{e(title)}</div><p>{e(text)}</p></div>
+                {'' if done else f'<a class="btn go" href="{e(link)}">{e(button)}</a>'}</div>"""
+                for i, (done, title, text, link, button) in enumerate(steps, 1))
+            parts.append(f"""<h1>Welcome to Hester</h1><p class="lead">Your data stays here. Apps get only what you
+                allow, and you decide on this site, not in the app.</p>
+                <div class="card list steps">{rows}<div class="item foot"><span class="muted">{n_done} of
+                {len(steps)} done</span><div class="bar" style="flex:1 1 160px;margin:0"><i style="width:{100 * n_done // len(steps)}%"></i></div></div></div>""")
+        else:
+            parts.append("""<h1>Your data, your rules</h1><p class="lead">Apps reach your data only through Hester,
+                and get only what you allow here.</p>""")
+
+        # what needs you
+        reqs = [r for r in h.access.requests() if r["client"] in apps]
+        unsorted = self._unsorted_count()
+        need = "".join(
+            f"""<div class="item"><div><div><b>{e(r['client'])}</b> asked {e(_what(r['collection']))}</div>
+            <div class="muted" style="font-size:13px">It got nothing · {e(r['n'])} time{'s' if r['n'] != 1 else ''}
+            · last {e(r['last'][:16].replace('T', ' '))}</div></div>
+            <form class="inline" method="post" action="/requests">{{csrf}}
+            <input type="hidden" name="client" value="{e(r['client'])}"><input type="hidden" name="collection" value="{e(r['collection'])}">
+            <button name="do" value="allow">Allow</button> <button class="plain" name="do" value="dismiss">Dismiss</button></form></div>"""
+            for r in reqs)
+        if unsorted:
+            need += f"""<div class="item"><div><div><b>{unsorted} sender{'s' if unsorted != 1 else ''}</b> wrote in
+                the last 30 days and {'aren&#39;t' if unsorted != 1 else 'isn&#39;t'} sorted</div>
+                <div class="muted" style="font-size:13px">Their mail goes to no app until you put them in a category.</div></div>
+                <a class="btn plain" href="/categories">Sort them</a></div>"""
+        count = len(reqs) + (1 if unsorted else 0)
+        if need:
+            parts.append(f'<h2>Needs you <span class="badge">{count}</span></h2><div class="card list">{need}</div>')
+
+        # today
+        if used:
+            today = self._today()
+            rows = "".join(
+                f"""<div class="item"><a class="name" href="/apps/{e(n)}">{e(n)}</a><div class="stats">
+                <span><b>{t['calls']}</b> call{'s' if t['calls'] != 1 else ''}</span>
+                <span><b>{t['given']}</b> given</span><span><b>{t['withheld']}</b> held back</span>
+                <span class="muted">last {e(t['last'][11:16])}</span></div></div>"""
+                for n, t in sorted(today.items()))
+            parts.append(f"""<h2>Today</h2><div class="card list">{rows or '<div class="item muted">No app has asked for anything today.</div>'}
+                <div class="item foot"><a href="/activity">See all activity</a></div></div>""")
+
+        # apps
         app_rows = "".join(
             f"""<div class="item"><div><a class="name" href="/apps/{e(n)}">{e(n)}</a>
+            {'' if n in used else '<span class="chip" style="margin-left:6px">not connected yet</span>'}
             <div class="chips">{_chips(perms.get(n))}</div></div>
-            <a href="/apps/{e(n)}">Change</a></div>""" for n in apps) or '<div class="item muted">No apps yet.</div>'
-        parts.append(f"""<h2>Apps</h2><div class="card list">{app_rows}
+            <a href="/apps/{e(n)}">Change</a></div>""" for n in apps) or \
+            '<div class="item muted">No apps yet. Give each app its own name, like hermes or claude.</div>'
+        parts.append(f"""<h2 id="add">Apps</h2><div class="card list">{app_rows}
             <form method="post" action="/apps" class="item foot">{{csrf}}
             <label for="newapp" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">App name</label>
-            <input type="text" id="newapp" name="name" placeholder="Name a new app, e.g. hermes" style="flex:1 1 220px;width:auto" required>
-            <button>Add an app</button></form></div>""")
+            <input type="text" id="newapp" name="name" placeholder="A name for the app, e.g. hermes" style="flex:1 1 220px;width:auto" required>
+            <button>Connect an app</button></form></div>""")
         parts.append(f"""<div class="vault">{ICONS['shield']}<div><b>Always held back</b><p>Bank and medical mail
             never goes to any app, and neither does mail from a sender you haven't put in a category. Apps never
             see the text of an email.</p></div></div>""")
+        return page("Home", "".join(parts))
+
+    def _unsorted_count(self) -> int:
+        """Senders to sort, from the mailbox: kept for 10 minutes, since it searches the mailbox."""
+        import time
+        hit = getattr(self, "_unsorted", None)
+        if hit and time.monotonic() - hit[0] < 600:
+            return hit[1]
+        try:
+            n = len(self.home.recent_senders())
+        except Exception:  # the mailbox didn't answer: say nothing rather than fail the page
+            return 0
+        self._unsorted = (time.monotonic(), n)
+        return n
+
+    def _settings(self) -> str:
+        h = self.home
+        cfg = h.cfg() or {}
         src = cfg.get("source", {})
         ai = "Set" if self._ai_set() else "Not set · mail_read is off"
-        parts.append(f"""<h2>Settings</h2><div class="tiles">
+        return page("Settings", f"""<h1>Settings</h1><div class="tiles">
             <a class="tile" href="/setup/mail"><small>Mailbox</small><b>{e(src.get('user'))}</b></a>
             <a class="tile" href="/setup/ai"><small>AI key</small><b>{e(ai)}</b></a>
             <a class="tile" href="/categories"><small>Mail categories</small><b>Who counts as bank, work, shopping</b></a>
             <a class="tile" href="/security"><small>Signing in</small><b>{e(self._sign_in_summary())}</b></a>
-            </div><form method="post" action="/logout-all" style="margin-top:20px">{{csrf}}<button class="danger">Sign out everywhere</button></form>""")
-        return page("Home", "".join(parts))
+            </div>
+            <h2>The address for apps</h2><div class="card"><code>{e(_mcp_url(self.base()))}</code>
+            <p class="muted" style="margin:8px 0 0">Each app also needs its own key, made when you connect it on the home page.</p></div>
+            <h2>Sign out</h2><div class="card"><p class="muted" style="margin-top:0">Ends every session, on every
+            device. Apps keep working: they use their own keys.</p>
+            <form method="post" action="/logout-all">{{csrf}}<button class="danger">Sign out everywhere</button></form></div>""")
 
     # ---------------------------------------------------------- mail categories
 
     def _categories(self, method, form, query):
+        if method == "POST":
+            self._unsorted = None
         from .categories import (PROTECTED, add_category, put, read_raw, remove_category, take_out,
                                  write_raw)
         h = self.home
@@ -863,14 +992,24 @@ class Site:
             token = h.clients.add(name, h.now())
         except ValueError as err:
             raise _Show(page("Apps", f'<h1>Apps</h1><p class="warn">{e(err)}</p><p><a href="/">Back</a></p>'))
-        return 200, page(name, f"""<h1>{e(name)} is added</h1>
-            <div class="card"><p><b>Its token, shown only now.</b> Put it in {e(name)}'s MCP settings:</p>
-            <pre>{e(token)}</pre>
-            <p>Server URL: <code>{e(_mcp_url(host))}</code><br>
-            Header: <code>Authorization: Bearer &lt;the token&gt;</code></p>
-            <p class="muted">For example, in an MCP config file:</p>
-            <pre>{e(_snippet(token, host))}</pre></div>
-            <p>It can see <b>nothing</b> yet. <a href="/apps/{e(name)}">Choose what {e(name)} may see</a>.</p>"""), {}
+        url = _mcp_url(host)
+        message = (f"Add an MCP server named hester.\nURL: {url}\nTransport: HTTP (streamable)\n"
+                   f"Header: Authorization: Bearer {token}")
+        return 200, page(name, f"""<h1>Connect {e(name)}</h1>
+            <p class="lead">{e(name)} gets its own key. It's shown only now: copy it into {e(name)} before you leave
+            this page. If you lose it, remove the app and connect it again.</p>
+            <h2>The easy way: tell {e(name)}</h2><div class="card">
+            <p class="muted" style="margin-top:0">If {e(name)} can change its own settings (Hermes can), paste this to it:</p>
+            {_copy_block("msg", message)}</div>
+            <h2>Or set it up yourself</h2><div class="card">
+            <label style="margin-top:0">Address</label>{_copy_block("url", url)}
+            <label>Key (a header: <code>Authorization: Bearer &lt;key&gt;</code>)</label>{_copy_block("tok", token)}
+            <label>Claude Code</label>{_copy_block("cc", f'claude mcp add --transport http --scope user hester {url} --header "Authorization: Bearer {token}"')}
+            <label>An MCP config file</label>{_copy_block("json", _snippet(token, host))}</div>
+            <div class="card" style="background:var(--accent-soft);border-color:var(--accent-soft)">
+            <b>{e(name)} sees nothing yet.</b> When it asks for something, the request shows on the home page with
+            an Allow button. Or choose now: <a href="/apps/{e(name)}">what {e(name)} may see</a>.</div>
+            {COPY_JS}"""), {}
 
     def _app(self, name, method, form, query):
         from .app_rules import permissions, set_permissions
@@ -1029,6 +1168,18 @@ def _from_text(o: dict) -> str:
         return "you"
     who = ", ".join(o.get("senders", [])) or o["by"]
     return who + ("" if o.get("sender_verified", True) else " (not verified)")
+
+
+def _copy_block(key: str, text: str) -> str:
+    return (f'<div style="position:relative"><pre id="cp-{key}" style="margin:4px 0 0;padding-right:70px">{e(text)}</pre>'
+            f'<button type="button" class="plain" data-copy="cp-{key}" style="position:absolute;top:8px;right:8px;'
+            f'padding:4px 10px;background:var(--card)">Copy</button></div>')
+
+
+COPY_JS = """<script>document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=async()=>{
+const t=document.getElementById(b.dataset.copy).textContent;try{await navigator.clipboard.writeText(t);
+b.textContent='Copied'}catch(e){const r=document.createRange();r.selectNodeContents(document.getElementById(b.dataset.copy));
+const s=getSelection();s.removeAllRanges();s.addRange(r);b.textContent='Selected'}setTimeout(()=>b.textContent='Copy',1500)})</script>"""
 
 
 def _mcp_url(base: str) -> str:

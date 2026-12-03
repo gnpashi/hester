@@ -17,7 +17,12 @@
 set -euo pipefail
 
 REPO="${HESTER_REPO:-https://github.com/gnpashi/personal-api.git}"
-DIR="${HESTER_DIR:-$HOME/hester}"
+# Run from a clone (./install.sh, e.g. cloned over SSH with a deploy key)? Use that
+# clone and its own remote. Under `curl | bash` there is no file: ~/hester.
+HERE=""
+if [ -f "${BASH_SOURCE[0]:-}" ]; then HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; fi
+if [ -n "$HERE" ] && [ -d "$HERE/.git" ] && [ -f "$HERE/hester" ]; then DEFAULT_DIR="$HERE"; else DEFAULT_DIR="$HOME/hester"; fi
+DIR="${HESTER_DIR:-$DEFAULT_DIR}"
 
 say()  { printf '\n\033[1;35m▸ %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[1;31m✗ %s\033[0m\n' "$*" >&2; exit 1; }

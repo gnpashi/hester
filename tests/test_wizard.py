@@ -76,6 +76,30 @@ def test_running_it_again_keeps_what_is_set(tmp_path):
     assert code == 0 and "already set" in out and "already connected" in out
 
 
+def test_nothing_to_do_says_how_to_change_something(tmp_path):
+    wizard(tmp_path, ["me@gmail.com", "", "", ""], [APP_PASSWORD, KEY, TOKEN], Bot())
+    code, out = wizard(tmp_path, [], [], Bot())
+    assert code == 0 and "./hester setup --change mail" in out
+
+
+def test_change_one_part_keeps_the_rest(tmp_path):
+    wizard(tmp_path, ["me@gmail.com", "", "", ""], [APP_PASSWORD, KEY, TOKEN], Bot())
+    code, out = wizard(tmp_path, ["Europe/London"], [], Bot(), change={"timezone"})
+    cfg = yaml.safe_load((tmp_path / "data" / "config.yaml").read_text(encoding="utf-8"))
+    assert code == 0 and cfg["timezone"] == "Europe/London" and "AI (openrouter): already set" in out
+
+    # another mailbox, at another provider: every mail block moves to its server
+    checked = []
+    code, out = wizard(tmp_path, ["me@fastmail.com"], ["fm-app-password"], Bot(), change={"mail"},
+                       imap_check=lambda host, e, p: checked.append(host))
+    cfg = yaml.safe_load((tmp_path / "data" / "config.yaml").read_text(encoding="utf-8"))
+    assert code == 0, out
+    assert checked == ["imap.fastmail.com"] and cfg["source"]["user"] == "me@fastmail.com"
+    assert {cfg[b]["host"] for b in ("source", "outbox", "mailbox_actions")} == {"imap.fastmail.com"}
+    assert cfg["source"]["authserv_id"] == "*.messagingengine.com" and cfg["mailbox_actions"]["labels"] == "keywords"
+    assert cfg["timezone"] == "Europe/London" and "Telegram: already connected" in out
+
+
 def test_reconfigure_asks_again(tmp_path):
     wizard(tmp_path, ["me@gmail.com", "", "", ""], [APP_PASSWORD, KEY, TOKEN], Bot())
     code, out = wizard(tmp_path, ["new@gmail.com", "", "", "1"], [APP_PASSWORD, KEY, TOKEN], Bot(), reconfigure=True)

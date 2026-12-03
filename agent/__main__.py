@@ -87,13 +87,15 @@ def main(argv: list[str] | None = None) -> int:
     wiz = sub.add_parser("setup", help="set up your own Hester step by step (Gmail, OpenRouter, Telegram)")
     wiz.add_argument("--home", default=".", help="the folder for config, rules, keys and memory")
     wiz.add_argument("--reconfigure", action="store_true", help="ask everything again, even what's already set")
+    wiz.add_argument("--change", action="append", choices=["mail", "ai", "telegram", "timezone"], default=[],
+                     help="ask this part again (can be given more than once)")
     wiz.add_argument("--host-commands", choices=["on", "off"],
                      help="only turn server commands on or off (needs hostd.py running on the server)")
     args = parser.parse_args(argv)
 
     if args.cmd == "setup":
         from .wizard import wizard_command
-        return wizard_command(args.home, args.reconfigure, args.host_commands)
+        return wizard_command(args.home, args.reconfigure, args.host_commands, args.change)
     if args.cmd == "init":
         return init_command(args.folder, args.email)
 

@@ -2,8 +2,9 @@
 # Everyday commands for your own Hester (the single-instance install).
 #   ./hester status          is it running?
 #   ./hester logs            what it's doing (Ctrl+C to leave)
-#   ./hester setup           change Gmail, keys or Telegram (keeps what's set)
-#   ./hester setup --reconfigure   ask everything again
+#   ./hester setup           finish setup (asks only what's missing)
+#   ./hester setup --change mail       change one part: mail, ai, telegram or timezone
+#   ./hester setup --reconfigure       ask everything again
 #   ./hester rules list      the rules (also: rules rm <id>, rules allow ...)
 #   ./hester log             what Hester did, and why
 #   ./hester commands on     let Hester run commands on this server (each one approved in Telegram)

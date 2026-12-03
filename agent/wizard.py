@@ -171,7 +171,7 @@ def set_host_commands(folder: str | Path, on: bool) -> None:
     one.write_config(cfg)
 
 
-def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secret=getpass, out=print,
+def run_wizard(folder: str | Path, *, reconfigure: bool = False, change=frozenset(), ask=input, secret=getpass, out=print,
                telegram=http_call, gmail_check=check_gmail, imap_check=check_imap, authserv_detect=detect_authserv,
                openrouter_check=check_openrouter,
                anthropic_check=check_anthropic, openai_check=check_openai, ollama_check=check_ollama,
@@ -180,8 +180,11 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
     one = Folder(folder)
     out("\n=== Hester setup ===")
 
+    def redo(part: str) -> bool:  # ask this part again, even though it is set
+        return reconfigure or part in change
+
     # 0. Folder and email address
-    if (folder / "config.yaml").exists() and not reconfigure:
+    if (folder / "config.yaml").exists() and not redo("mail"):
         email = one.settings().email
         out(f"Email address: {email}")
     else:
@@ -207,11 +210,12 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
             s = one.settings()
             s.email = email
             one.save_settings(s)
+            _set_mail_server(one, provider, host)
         else:
             init_folder(folder, email, provider, host)
             cfg = yaml.safe_load((folder / "config.yaml").read_text(encoding="utf-8"))
             one.write_config(cfg)
-    _ask_timezone(one, ask, out, reconfigure)
+    _ask_timezone(one, ask, out, redo("timezone"))
     have = one.secrets_set()
     cfg = one.config()
     host = cfg["source"]["host"]
@@ -219,7 +223,7 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
     name = MAIL_PROVIDERS[provider]["name"] if provider != "other" else host
 
     # 1. Mail app password
-    if reconfigure or not have["AGENT_IMAP_PASSWORD"]:
+    if redo("mail") or not have["AGENT_IMAP_PASSWORD"]:
         out(f"\n--- 1. {name} ---" + (GMAIL_GUIDE if provider == "gmail" else MAIL_GUIDES[provider]))
         for _ in range(5):
             password = "".join(secret("App password: ").split())
@@ -247,7 +251,7 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
     s = one.settings()
     key_name = {"openrouter": "OPENROUTER_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
     ready = s.provider == "ollama" or have.get(key_name.get(s.provider, ""), False)
-    if ready and not reconfigure:
+    if ready and not redo("ai"):
         out(f"✓ AI ({s.provider}): already set.")
     elif (choice := _choose_provider(ask, out)) != "openrouter":
         if not _other_provider(choice, one, ask, secret, out, anthropic_check, openai_check, ollama_check):
@@ -276,7 +280,7 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
         one.save_settings(s)
 
     # 3. Telegram bot
-    if reconfigure or not have["TELEGRAM_BOT_TOKEN"]:
+    if redo("telegram") or not have["TELEGRAM_BOT_TOKEN"]:
         out("\n--- 3. Telegram bot ---" + TELEGRAM_GUIDE)
         for _ in range(5):
             token = secret("Bot token: ").strip()
@@ -296,7 +300,7 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
         out("✓ Telegram bot: already set.")
 
     # 4. Connect: only whoever opens the link with the code becomes the owner.
-    if reconfigure or not one.chat_id():
+    if redo("telegram") or not one.chat_id():
         call = telegram(one.secret("TELEGRAM_BOT_TOKEN"))
         bot = call("getMe", {}).get("username", "")
         code = _secrets.token_hex(8)
@@ -325,7 +329,27 @@ def run_wizard(folder: str | Path, *, reconfigure: bool = False, ask=input, secr
         out("✓ Telegram: already connected.")
 
     out("\nAll set. Hester answers you in Telegram.")
+    if not reconfigure and not change:
+        out("To change something: ./hester setup --change mail   (or ai, telegram, timezone; "
+            "--reconfigure asks everything again)")
     return 0
+
+
+def _set_mail_server(one, provider: str, host: str | None) -> None:
+    """A new address may be at another provider: point every mail block at
+    its server. The sender check (authserv) is the provider's, or found again
+    from the mail once the password is checked."""
+    preset = MAIL_PROVIDERS[provider]
+    host = host or preset["host"]
+    cfg = one.config()
+    for block in ("source", "outbox", "mailbox_actions", "_mailbox_actions_off"):
+        if block in cfg:
+            cfg[block]["host"] = host
+    cfg["source"]["authserv_id"] = preset["authserv"] or "unknown.invalid"
+    for block in ("mailbox_actions", "_mailbox_actions_off"):
+        if block in cfg:
+            cfg[block]["labels"] = preset["labels"]
+    one.write_config(cfg)
 
 
 def _ask_timezone(one, ask, out, reconfigure: bool) -> None:
@@ -421,7 +445,7 @@ def _other_provider(provider, one, ask, secret, out, anthropic_check, openai_che
     return True
 
 
-def wizard_command(folder: str, reconfigure: bool, host_commands: str | None = None) -> int:
+def wizard_command(folder: str, reconfigure: bool, host_commands: str | None = None, change=()) -> int:
     if host_commands is not None:
         if not (Path(folder) / "config.yaml").exists():
             print("run setup first", file=sys.stderr)
@@ -433,7 +457,7 @@ def wizard_command(folder: str, reconfigure: bool, host_commands: str | None = N
         print("setup asks questions: run it in a terminal", file=sys.stderr)
         return 2
     try:
-        return run_wizard(folder, reconfigure=reconfigure)
+        return run_wizard(folder, reconfigure=reconfigure, change=frozenset(change or ()))
     except (KeyboardInterrupt, EOFError):
         print("\nStopped. Run setup again to continue where you left off.")
         return 1

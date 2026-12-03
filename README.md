@@ -59,14 +59,45 @@ before saving it:
    greets you. Only whoever opens that link becomes the owner.
 
 Hester then runs in one locked-down container (no ports, no capabilities,
-read-only system, 256 MB). Everyday commands, in `~/hester`:
+read-only system, 256 MB).
 
-```
-./hester status | logs | log | rules list | setup | update | stop | start
-```
+### Commands on the server
 
-`./hester update` (or running the install command again) updates Hester and
-keeps your keys, rules and memory. `./hester setup` changes an answer.
+Run them in `~/hester` (`cd ~/hester` first). `./hester` alone lists them.
+
+| Command | What it does |
+|---|---|
+| `./hester status` | Is she running? |
+| `./hester logs` | What she's doing right now (Ctrl+C to leave). |
+| `./hester log` | What she did and why: what went out, what was blocked, which rule decided. `--last 50` for more. |
+| `./hester update` | Get the latest version and restart. Keeps your keys, rules, memory and reminders. |
+| `./hester stop` / `start` / `restart` | Stop, start or restart her. |
+| `./hester setup` | Finish the setup: asks only what isn't set yet. When everything is set it just checks and says so. |
+| `./hester setup --change mail` | Change one part, and keep the rest. The parts: `mail` (address and app password), `ai` (provider, key, model), `telegram` (bot and the link to connect), `timezone`. Give it more than once to change several. |
+| `./hester setup --reconfigure` | Ask everything again, from the start. |
+| `./hester rules list` | Your rules, and suggestions to tidy them. |
+| `./hester rules rm <id>` | Remove a rule. |
+| `./hester rules allow send_email dana@example.com` | Add a rule by hand (`--category work` for mail of that category). Easier: tell her in Telegram. |
+| `./hester commands on` / `off` / `log` | Let her run commands on the server (each approved in Telegram), turn it off, and see every command that ran. |
+
+Her settings, keys, rules and memory live in a Docker volume
+(`hester-data`), not in `~/hester`, so updating the code never touches
+them. Change them with `setup --change`: it checks every answer before
+saving it.
+
+### In Telegram
+
+| Command | What it does |
+|---|---|
+| `/new` | Start a new conversation (she forgets what this one was about). |
+| `/reminders` | Your reminders and scheduled tasks. |
+| `/memory` | What she remembers about you. |
+| `/instructions` | How you told her to work. |
+| `/skills` | Her skills. |
+| `/help` | Examples of what you can ask. |
+
+Everything else is just asking: "cancel the dentist reminder", "forget
+that ...", "from now on ...", "you may email Dana without asking".
 
 ### Mail providers
 

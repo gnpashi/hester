@@ -66,7 +66,7 @@ def test_a_full_setup(tmp_path):
     assert "myaccount.google.com/apppasswords" in out and "@BotFather" in out
     for value in (KEY, TOKEN, "abcdefghijklmnop"):
         assert value not in out  # never printed
-    assert bot.sent and bot.sent[0]["chat_id"] == 77 and "Hester" in bot.sent[0]["text"]
+    assert bot.sent and bot.sent[0]["chat_id"] == 77 and bot.sent[0]["text"] == "✓ Connected."
 
 
 def test_running_it_again_keeps_what_is_set(tmp_path):

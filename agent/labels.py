@@ -97,6 +97,8 @@ class Label:
             "sources": sorted(self.sources),
             "senders": sorted(s for s in self.senders if s is not None),
             "sender_verified": self.all_senders_verified,
+            "unverified_senders": sorted({o.sender for o in self.origins
+                                          if o.sender is not None and not o.sender_verified}),
             "categories": sorted(self.categories),
             "trust": self.trust,
         }

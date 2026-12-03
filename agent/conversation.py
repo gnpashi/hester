@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from .interpreter import PlanError
 
 MAX_TURNS = 5
-MAX_REFS_PER_TURN = 10
+MAX_REFS_PER_TURN = 30  # a day's mail summary can name many; the one asked about next must be there
 IDLE_MINUTES = 30
 # Shown to the planner only if it looks like a plain address: anything else in
 # a From header (quotes, spaces, words) could be text aimed at the model.
@@ -143,13 +143,14 @@ class Conversation:
 
 SMALL_TALK = {
     "thanks": "You're welcome 🙂",
-    "hello": None,  # the help text
+    "hello": "Hi 🙂",
+    "help": None,  # the help text
     "new": "New conversation. I've forgotten what we talked about before.",
 }
 _WORDS = {
     "thanks": {"תודה", "תודה רבה", "תודה!", "thanks", "thank you", "thx", "סבבה", "מעולה", "אחלה", "👍", "🙏"},
-    "hello": {"היי", "הי", "שלום", "hi", "hello", "hey", "/start", "/help", "עזרה", "help",
-              "מה אתה יודע לעשות", "מה את יודעת לעשות", "מה אפשר לעשות"},
+    "hello": {"היי", "הי", "שלום", "hi", "hello", "hey", "/start"},
+    "help": {"/help", "עזרה", "help", "מה אתה יודע לעשות", "מה את יודעת לעשות", "מה אפשר לעשות"},
     "new": {"/new", "שיחה חדשה", "חדש"},
 }
 

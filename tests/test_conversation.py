@@ -142,7 +142,7 @@ def test_only_the_last_turns_are_kept():
 
 @pytest.mark.parametrize("text,kind", [
     ("תודה!", "thanks"), ("thanks", "thanks"), ("היי", "hello"), ("/start", "hello"),
-    ("מה אתה יודע לעשות?", "hello"), ("/new", "new"), ("שיחה חדשה", "new"),
+    ("מה אתה יודע לעשות?", "help"), ("/help", "help"), ("/new", "new"), ("שיחה חדשה", "new"),
     ("תודה, ועכשיו תענה לדנה", None), ("מה הגיע היום?", None),
 ])
 def test_small_talk(text, kind):
@@ -155,7 +155,7 @@ def test_small_talk_costs_no_model_call(cfg):  # noqa: F811
     api, asked = run_bot(cfg, ["היי", "תודה", "/new", "what did dana write?"], [triage_plan(DANA)], conv)
     assert [a[0] for a in asked] == ["what did dana write?"]
     assert asked[0][1] == ""  # /new forgot the earlier turn
-    assert "Hester" in api.said[0] and api.said[1] == "You're welcome 🙂" and "New conversation" in api.said[2]
+    assert api.said[0] == "Hi 🙂" and api.said[1] == "You're welcome 🙂" and "New conversation" in api.said[2]
 
 
 # ------------------------------------------------------------ the planner
@@ -177,6 +177,8 @@ def test_the_planner_gets_the_conversation_and_refs_resolve(cfg):  # noqa: F811
     conv.record("what did dana write?", FakeResult({"email:7": (DANA, "2026-11-30T09:15:00")}))
     client = FakeClient(reply_to_refs(["e1"]))
     plan = make_plan(cfg, "reply to it", client, conversation=conv)
+    assert plan["steps"][0]["fetch"] == {"refs": ["e1"]}  # checked on a copy: the bot resolves it once
+    plan = conv.resolve(plan)  # as the bot does (a second resolve used to fail: "takes refs, not ids")
     assert plan["steps"][0]["fetch"] == {"ids": ["email:7"]}
     assert "Owner: what did dana write?" in client.prompts[0]
     assert client.prompts[0].endswith("Owner's request:\nreply to it")

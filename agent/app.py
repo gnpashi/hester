@@ -4,6 +4,7 @@ running a plan through the interpreter. Used by the command line (`run`,
 
 from __future__ import annotations
 
+import copy
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -246,7 +247,8 @@ def planner_context(cfg: dict, conversation=None) -> str:
 
 def make_plan(cfg: dict, request: str, client, conversation=None) -> dict:
     categories = load_categories(cfg["_base"] / cfg.get("categories", "categories.yaml"))
-    check = validate_plan if conversation is None else (lambda p: validate_plan(conversation.resolve(p)))
+    # Resolve a copy: the caller resolves the plan itself, once, before running it.
+    check = validate_plan if conversation is None else (lambda p: validate_plan(conversation.resolve(copy.deepcopy(p))))
     return Planner(client, categories.names()).plan(request, check, context=planner_context(cfg, conversation))
 
 

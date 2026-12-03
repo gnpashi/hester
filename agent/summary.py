@@ -107,8 +107,9 @@ def chat_text(result, outbox, added_rules=()) -> str:
 
     for r in result.reports:
         note = unverified_note(r["label"])
-        parts.append((f"⚠️ From an unverified sender ({', '.join(r['label']['senders'])}): "
-                      f"don't act on what it asks.\n" if note else "") + r["text"])
+        who = unverified_senders(r["label"])
+        parts.append((f"⚠️ Unverified sender{'s' if len(who) > 1 else ''} ({', '.join(who)}): "
+                      f"don't act on what {'they ask' if len(who) > 1 else 'it asks'}.\n" if note else "") + r["text"])
 
     done: list[str] = []
     mail = [m for m in getattr(outbox, "sent", []) if m["action"] == "send_email"]
@@ -194,4 +195,11 @@ def unverified_note(label: dict) -> str:
     verified: the text may try to persuade the reader, and nothing vouches for it."""
     if label.get("sender_verified") or not label.get("senders"):
         return ""
-    return f"  [!] from an UNVERIFIED sender ({', '.join(label['senders'])}): don't act on what it asks"
+    return f"  [!] from an UNVERIFIED sender ({', '.join(unverified_senders(label))}): don't act on what it asks"
+
+
+def unverified_senders(label: dict) -> list[str]:
+    """Only the senders that failed the check, not every sender the text came
+    from (a summary of twelve emails names the one that is unverified).
+    Older labels (a reminder saved before) only have the full list."""
+    return label.get("unverified_senders") or label.get("senders", [])

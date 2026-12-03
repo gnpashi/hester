@@ -57,6 +57,7 @@ def test_to_dict():
         "sources": ["email:1", "email:2"],
         "senders": ["dana@example.com", "statements@bank.com"],
         "sender_verified": True,
+        "unverified_senders": [],
         "categories": ["bank", "work"],
         "trust": UNTRUSTED,
     }

@@ -246,7 +246,7 @@ def test_bot_runs_only_the_owners_own_requests(cfg):
                 plan_for=lambda text, conv: planned.append(text) or reply_plan(DANA),
                 reader=ManifestReader(), drafter=LeakyDrafter())
     assert planned == ["answer dana"]
-    assert "Send me a request" in api.said[0]  # /start got the help text
+    assert api.said[0] == "Hi 🙂"  # /start gets a short hello, no introduction
     assert api.said[1].startswith("✉️ Sent to ")  # no "working on it" message: "typing..." instead
 
 
@@ -295,7 +295,7 @@ def test_bot_survives_a_telegram_timeout(cfg, monkeypatch, capsys):
     bot_command(cfg, max_requests=1, approver=TelegramApprover(call=api, chat_id=OWNER),
                 plan_for=lambda t, c: reply_plan(DANA), reader=ManifestReader(), drafter=LeakyDrafter())
     assert "timed out" in capsys.readouterr().err
-    assert "Hester" in api.said[0] and api.said[-1].startswith("✉️ Sent to ")
+    assert api.said[0] == "Hi 🙂" and api.said[-1].startswith("✉️ Sent to ")
 
 
 def test_a_crashed_run_leaves_its_error_in_the_log(cfg, capsys):

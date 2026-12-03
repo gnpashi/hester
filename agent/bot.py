@@ -13,12 +13,12 @@ from .app import config_now, logged, make_approver, make_plan, open_state, owner
 from .approvals.telegram import TelegramError
 from .conversation import SMALL_TALK, Conversation, small_talk
 from .models import ModelConfig, make_client
-from .summary import chat_text
+from .summary import chat_text, unverified_senders
 
 sleep = time.sleep  # replaced in tests
 
 
-BOT_HELP = ("Hi, I'm Hester. Send me a request, for example:\n"
+BOT_HELP = ("For example:\n"
             "• What came in today?\n"
             "• Answer the new emails\n"
             "• What's the security code from Facebook?\n"
@@ -233,7 +233,7 @@ def deliver_reminders(cfg: dict, approver, now: datetime | None = None, run=None
     try:
         for r in state.due_reminders(now):
             label = r["label"]
-            warn = ("\n⚠️ This text came from an email by an unverified sender: " + ", ".join(label.get("senders", []))
+            warn = ("\n⚠️ This text came from an email by an unverified sender: " + ", ".join(unverified_senders(label))
                     if label.get("senders") and not label.get("sender_verified") else "")
             text = f"🗓 Scheduled task: {r['text']}" if r["request"] else f"⏰ Reminder: {r['text']}{warn}"
             thread = r["thread"]

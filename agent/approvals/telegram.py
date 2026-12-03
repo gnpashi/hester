@@ -6,7 +6,10 @@ Security notes:
   * Each question has a random id in its buttons, so an old or forged button
     cannot answer a new question.
   * Messages are sent as plain text with link previews off: email content in
-    the preview cannot add formatting, buttons or rich previews.
+    the preview cannot add formatting, buttons or rich previews. The one
+    exception is **bold** in answers (`say`), turned into <b> after every
+    other character that means something in HTML is escaped, so no link,
+    tag or button can come through.
   * No answer within the timeout counts as a rejection (SPEC).
   * After `max_per_hour` questions, further ones are rejected without asking,
     and one summary message lists them at the end of the run, so the owner is
@@ -25,6 +28,7 @@ import contextlib
 import json
 import threading
 import os
+import re
 import secrets
 import time
 import urllib.error
@@ -36,6 +40,14 @@ from typing import Any, Callable
 from ..interpreter import ALWAYS, ONCE, REJECT, ApprovalRequest
 
 API = "https://api.telegram.org/bot{token}/{method}"
+
+
+def bold_html(text: str) -> str:
+    """**bold** -> <b>bold</b>, with everything else escaped for Telegram's
+    HTML mode (only &, < and > mean something there). Nothing but bold can
+    come through, whatever the text says."""
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<b>\1</b>", text)
 PREVIEW_CHARS = 1500
 # Asked about things only the owner's own words can start (never an email),
 # so the hourly cap doesn't cut them off.
@@ -164,8 +176,16 @@ class TelegramApprover:
         """Send text to the owner: to the current request's topic, or to
         `thread` when given (a reminder goes back to where it was set)."""
         for start in range(0, max(len(text), 1), 4000):  # Telegram's limit is 4096 characters
-            self.call("sendMessage", {**self._where(thread, reply=start == 0), "text": text[start:start + 4000],
-                                      "link_preview_options": {"is_disabled": True}})
+            part = text[start:start + 4000]
+            params = {**self._where(thread, reply=start == 0), "text": part,
+                      "link_preview_options": {"is_disabled": True}}
+            if "**" in part:
+                try:
+                    self.call("sendMessage", {**params, "text": bold_html(part), "parse_mode": "HTML"})
+                    continue
+                except Exception:
+                    pass  # Telegram didn't take it: send it plain
+            self.call("sendMessage", params)
 
     # ---------------------------------------------------------------- asking
 

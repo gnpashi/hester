@@ -6,9 +6,9 @@ router (agent/router.py), action "share", target "<client>/<collection>"
 ("mail" for the mailbox), against the item's own label:
 
   * deny          -> left out, silently (counted in "withheld")
-  * ask           -> left out, and the owner gets a Telegram note saying which
-                     app wanted what, and how to allow it ("let hermes see
-                     receipts"); nothing waits on an answer
+  * ask           -> left out, and noted for the owner's website ("hermes
+                     asked for your receipts", with an Allow button);
+                     nothing waits on an answer
   * allow         -> given, with where it came from
 
 Mail is given as fields, never the body: who sent it, whether the sender was
@@ -52,7 +52,6 @@ MAIL = "mail"
 MAX_CALLS_PER_MINUTE = 60
 MAX_READS_PER_DAY = 100  # mail_read calls a model: a client can't run up the owner's bill
 MAX_ITEMS = 50
-NOTE_EVERY = timedelta(hours=1)  # one "hermes wanted X" note per client and collection
 _CLIENT_NAME = re.compile(r"[a-z][a-z0-9_-]{0,30}")
 
 
@@ -177,23 +176,23 @@ def origin_of(label: Label) -> dict:
 
 class Gate:
     """Answers one client's tool calls. Rules are read again on every call, so a
-    rule added in Telegram counts at once."""
+    rule allowed on the website counts at once."""
 
     def __init__(self, *, policy: Callable[[], Policy], records: Callable[[], Records],
                  mail_search: Callable[..., list] | None = None, reader=None,
-                 notify: Callable[[str], None] | None = None, log: Callable[[dict], None] | None = None,
+                 on_ask: Callable[[str, str, int], None] | None = None,
+                 log: Callable[[dict], None] | None = None,
                  now: Callable[[], datetime] = lambda: datetime.now().astimezone()) -> None:
         self.policy = policy
         self.records = records
-        self.mail_search = mail_search
-        self.reader = reader
-        self.notify = notify
+        self.mail_search = mail_search  # (**query) -> [Item], or None: no mail
+        self.reader = reader  # has .extract(item, schema, question), or None
+        self.on_ask = on_ask  # (client, collection, how many): shown on the website to allow
         self.log = log
         self.now = now
         self._lock = threading.Lock()
         self._calls: dict[str, list[float]] = {}
         self._reads: dict[tuple[str, str], int] = {}
-        self._noted: dict[tuple[str, str], datetime] = {}
         self._mail: dict[str, Any] = {}  # ids a search gave, so mail_read reads only those
 
     # -------------------------------------------------------------- calls
@@ -239,20 +238,10 @@ class Gate:
         return given, withheld, [collection] if asked else []
 
     def _note(self, client: str, collection: str, n: int) -> None:
-        if self.notify is None:
+        if self.on_ask is None:
             return
-        now = self.now()
-        key = (client, collection)
-        with self._lock:
-            last = self._noted.get(key)
-            if last and now - last < NOTE_EVERY:
-                return
-            self._noted[key] = now
-        what = "your mail" if collection == MAIL else f"your {collection}"
         try:
-            self.notify(f"🔌 {client} asked for {what} ({n} item{'s' if n != 1 else ''}) and didn't get "
-                        f"{'it' if n == 1 else 'them'}: no rule allows it.\n"
-                        f"To allow it, tell me: let {client} see {collection}")
+            self.on_ask(client, collection, n)
         except Exception:
             pass  # a failed note must not fail the client's call
 
@@ -447,29 +436,34 @@ def make_handler(gate: Gate, clients: Clients, allowed_origins: tuple[str, ...] 
         def do_POST(self):
             if self.path.split("?")[0] != "/mcp":
                 return self._send(404, {"error": "not found"})
-            origin = self.headers.get("Origin")
-            if origin and origin not in allowed_origins:  # a web page in the owner's browser can't call in
-                return self._send(403, {"error": "origin not allowed"})
-            auth = self.headers.get("Authorization", "")
-            client = clients.who(auth[7:].strip() if auth.lower().startswith("bearer ") else None)
-            if client is None:
-                return self._send(401, {"error": "unknown token"}, {"WWW-Authenticate": "Bearer"})
-            try:
-                n = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                n = -1
-            if not 0 < n <= MAX_BODY:
-                return self._send(413, {"error": f"body up to {MAX_BODY} bytes"})
-            try:
-                msg = json.loads(self.rfile.read(n))
-            except ValueError:
-                return self._send(400, _error(None, -32700, "parse error"))
-            answer = handle(gate, client, msg)
-            if answer is None:
-                return self._send(202)
-            self._send(200, answer)
+            self._send(*mcp_post(gate, clients, allowed_origins, self.headers, self.rfile))
 
     return Handler
+
+
+def mcp_post(gate: Gate, clients: Clients, allowed_origins, headers, rfile) -> tuple[int, dict | None, dict]:
+    """One POST to /mcp: (status, JSON body or None, extra headers)."""
+    origin = headers.get("Origin")
+    if origin and origin not in allowed_origins:  # a web page in the owner's browser can't call in
+        return 403, {"error": "origin not allowed"}, {}
+    auth = headers.get("Authorization", "")
+    client = clients.who(auth[7:].strip() if auth.lower().startswith("bearer ") else None)
+    if client is None:
+        return 401, {"error": "unknown token"}, {"WWW-Authenticate": "Bearer"}
+    try:
+        n = int(headers.get("Content-Length") or 0)
+    except ValueError:
+        n = -1
+    if not 0 < n <= MAX_BODY:
+        return 413, {"error": f"body up to {MAX_BODY} bytes"}, {}
+    try:
+        msg = json.loads(rfile.read(n))
+    except ValueError:
+        return 400, _error(None, -32700, "parse error"), {}
+    answer = handle(gate, client, msg)
+    if answer is None:
+        return 202, None, {}
+    return 200, answer, {}
 
 
 def serve(gate: Gate, clients: Clients, host: str, port: int, allowed_origins: tuple[str, ...] = ()) -> None:

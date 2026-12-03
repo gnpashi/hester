@@ -1,20 +1,21 @@
-# Your own Hester on your own server: one container, nothing public.
+# Hester on your own server: one locked-down container that serves her website
+# and /mcp for your apps, on port 8765.
 # The easy way: the one-command install, then `./hester` (see README).
 #
-# By hand:
-#   docker compose -f docker-compose.single.yml build
-#   docker compose -f docker-compose.single.yml run --rm hester setup --home /data
-#   docker compose -f docker-compose.single.yml up -d
+# It listens only on HESTER_BIND (default 127.0.0.1, this server only). The
+# installer sets it to your Tailscale address when there is one. Never a public
+# address: there is no HTTPS here yet.
 #
-# No ports: the bot long-polls Telegram. Your config, rules, keys and memory
-# live in the "hester-data" volume and survive updates.
+# Your settings, keys, rules and data live in the "hester-data" volume and
+# survive updates.
 
 services:
   hester:
     build: .
     image: hester:latest
     restart: unless-stopped
-    command: ["bot", "--config", "/data/config.yaml"]
+    command: ["serve", "--home", "/data", "--host", "0.0.0.0", "--port", "8765"]
+    ports: ["${HESTER_BIND:-127.0.0.1}:8765:8765"]
     volumes:
       - hester-data:/data
     # A local model (Ollama) on this server is at http://host.docker.internal:11434/v1

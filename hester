@@ -1,102 +1,47 @@
 #!/usr/bin/env bash
-# Everyday commands for your own Hester (the single-instance install).
+# Everyday commands for Hester on this server. Everything else is on her website.
+#   ./hester link            a one-time link to sign in to the website (15 minutes)
+#   ./hester address [ip]    where the website listens: show it, or move it (e.g. your Tailscale address)
 #   ./hester status          is it running?
 #   ./hester logs            what it's doing (Ctrl+C to leave)
-#   ./hester setup           finish setup (asks only what's missing)
-#   ./hester setup --change mail       change one part: mail, ai, telegram or timezone
-#   ./hester setup --reconfigure       ask everything again
-#   ./hester rules list      the rules (also: rules rm <id>, rules allow ...)
-#   ./hester log             what Hester did, and why
-#   ./hester commands on     let Hester run commands on this server (each one approved in Telegram)
-#   ./hester commands off    stop that
-#   ./hester commands log    every command that ran, from the server's own record
-#   ./hester mcp on [address]  let other apps (Hermes, Claude) read your data, by your rules
-#   ./hester mcp off         stop that
-#   ./hester clients list    apps that may connect (also: clients add <name>, clients rm <name>)
+#   ./hester log             what apps asked for, what they got, and what was held back
 #   ./hester export          everything in your store, in one zip, here
+#   ./hester rules list      the rules (the website writes apps.yaml; the rest are yours)
 #   ./hester stop | start | restart
 #   ./hester update          get the latest version and restart
 set -euo pipefail
 cd "$(dirname "$0")"
 DOCKER=(docker); docker info >/dev/null 2>&1 || DOCKER=(sudo docker)
-SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"
-files() { echo "-f docker-compose.single.yml"; [ -f .host-commands ] && echo "-f docker-compose.host.yml"
-         [ -f .mcp ] && echo "-f docker-compose.mcp.yml"; true; }
-[ -s .mcp ] && export MCP_BIND="$(cat .mcp)"
-C() { "${DOCKER[@]}" compose $(files) "$@"; }
+[ -s .address ] && export HESTER_BIND="$(cat .address)"
+ADDR="${HESTER_BIND:-127.0.0.1}"
+C() { "${DOCKER[@]}" compose -f docker-compose.single.yml "$@"; }
 run() { C run --rm "$@"; }
 
-UNIT=/etc/systemd/system/hester-hostd.service
-install_hostd() {
-  command -v python3 >/dev/null || $SUDO apt-get install -y -qq python3
-  $SUDO install -D -m 0755 -o root -g root hostd.py /usr/local/lib/hester/hostd.py   # root-owned copy
-  $SUDO tee "$UNIT" >/dev/null <<UNITEOF
-[Unit]
-Description=Hester server commands (runs only commands approved in Telegram)
-After=network.target
-
-[Service]
-ExecStart=/usr/bin/python3 /usr/local/lib/hester/hostd.py --socket /run/hester/host.sock --uid 10001 --log /var/log/hester-commands.log
-Restart=always
-
-[Install]
-WantedBy=multi-user.target
-UNITEOF
-  $SUDO systemctl daemon-reload
-  $SUDO systemctl enable --now hester-hostd >/dev/null
-  $SUDO systemctl restart hester-hostd
-  # The image skill scripts run in (via hostd): pulled now, so a skill's first run doesn't time out.
-  docker pull -q python:3.12-slim >/dev/null 2>&1 || true
+private() {
+  case "$1" in
+    127.*|100.*|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 case "${1:-help}" in
-  status)  C ps; [ -f .host-commands ] && systemctl is-active hester-hostd | sed 's/^/server commands: /' ;;
+  link)    run -T hester link --home /data --url "http://$ADDR:8765"
+           [ "$ADDR" = 127.0.0.1 ] && echo "(This server only. From your computer: ssh -L 8765:127.0.0.1:8765 <this server>, then open the link.)"
+           true ;;
+  address) if [ -z "${2:-}" ]; then echo "http://$ADDR:8765"; exit 0; fi
+           private "$2" || { echo "$2 is not a private address. There is no HTTPS yet: use 127.0.0.1 or your Tailscale address."; exit 1; }
+           echo "$2" > .address; export HESTER_BIND="$2"; C up -d
+           echo "Now at http://$2:8765" ;;
+  status)  C ps ;;
   logs)    C logs -f --tail 100 hester ;;
-  setup)   shift; C stop hester >/dev/null 2>&1 || true   # the bot and setup can't both read Telegram
-           run hester setup --home /data "$@"; C up -d ;;
-  rules)   shift; run hester rules "$@" --config /data/config.yaml ;;
   log)     shift; run hester log "$@" --config /data/config.yaml ;;
-  commands)
-    case "${2:-}" in
-      on)  echo "Hester will be able to run commands on this whole server, as root."
-           echo "Each command comes only from your own Telegram message, and runs only after you press Approve."
-           if [ -z "${HESTER_YES:-}" ]; then
-             read -r -p "Turn it on? [y/N] " yn </dev/tty
-             [ "$yn" = y ] || [ "$yn" = Y ] || exit 0
-           fi
-           install_hostd; touch .host-commands
-           run hester setup --home /data --host-commands on; C up -d --force-recreate
-           echo "On. Try in Telegram: how much disk space is left?" ;;
-      off) $SUDO systemctl disable --now hester-hostd >/dev/null 2>&1 || true
-           run hester setup --home /data --host-commands off
-           rm -f .host-commands; C up -d --force-recreate
-           echo "Off." ;;
-      log) $SUDO tail -n 50 /var/log/hester-commands.log 2>/dev/null || echo "no commands yet" ;;
-      *)   echo "./hester commands on | off | log" ;;
-    esac ;;
-  mcp)
-    case "${2:-}" in
-      on)  addr="${3:-127.0.0.1}"
-           case "$addr" in
-             127.*|100.*|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) ;;
-             *) echo "$addr is not a private address. There is no HTTPS yet: use 127.0.0.1 or your Tailscale address."
-                exit 1 ;;
-           esac
-           echo "$addr" > .mcp; export MCP_BIND="$addr"; C up -d
-           echo "On: http://$addr:8765/mcp"
-           echo "Add an app: ./hester clients add hermes   (it gets nothing until you allow it in Telegram)" ;;
-      off) if [ -f .mcp ]; then C rm -sf hester-mcp >/dev/null 2>&1 || true; fi
-           rm -f .mcp; echo "Off." ;;
-      *)   echo "./hester mcp on [address] | off" ;;
-    esac ;;
-  clients) shift; run hester clients "$@" --config /data/config.yaml ;;
   export)  name="export-$(date +%Y%m%d-%H%M).zip"
            run -T hester export --out - --config /data/config.yaml > "$name"
            echo "Everything is in $name" ;;
+  rules)   shift; run hester rules "$@" --config /data/config.yaml ;;
   stop)    C stop ;;
   start)   C up -d ;;
   restart) C restart ;;
-  update)  git pull --ff-only && C build -q && C up -d
-           [ -f .host-commands ] && install_hostd || true ;;
-  *)       sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
+  update)  git pull --ff-only && C build -q && C up -d ;;
+  *)       sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

@@ -91,13 +91,17 @@ def main(argv: list[str] | None = None) -> int:
                      help="ask this part again (can be given more than once)")
     wiz.add_argument("--host-commands", choices=["on", "off"],
                      help="only turn server commands on or off (needs hostd.py running on the server)")
-    mcp = sub.add_parser("mcp", help="let other apps (Hermes, Claude...) read your data, by your rules")
-    mcp.add_argument("mode", choices=["serve", "stdio"])
-    mcp.add_argument("--config", default="config.yaml")
-    mcp.add_argument("--host", default=None, help="address to listen on (default 127.0.0.1, or MCP_BIND)")
-    mcp.add_argument("--port", type=int, default=8765)
-    mcp.add_argument("--client", default="", help="stdio: the client this process speaks for")
-    mcp.add_argument("--origin", action="append", default=[], help="a browser origin allowed to call in")
+    srv = sub.add_parser("serve", help="Hester's website and /mcp for apps, in one server")
+    srv.add_argument("--home", default=".", help="the data folder (config, rules, keys, store)")
+    srv.add_argument("--host", default="127.0.0.1")
+    srv.add_argument("--port", type=int, default=8765)
+    lk = sub.add_parser("link", help="a one-time link to sign in to the website")
+    lk.add_argument("--home", default=".")
+    lk.add_argument("--url", default="http://127.0.0.1:8765", help="the address you open the site at")
+    mcp = sub.add_parser("mcp", help="MCP over stdio, for an app on this machine")
+    mcp.add_argument("mode", choices=["stdio"])
+    mcp.add_argument("--home", default=".")
+    mcp.add_argument("--client", required=True, help="the app this process speaks for")
     cl = sub.add_parser("clients", help="apps that may connect over MCP")
     cl.add_argument("action", choices=["list", "add", "rm"])
     cl.add_argument("name", nargs="?", default="")
@@ -112,6 +116,13 @@ def main(argv: list[str] | None = None) -> int:
         return wizard_command(args.home, args.reconfigure, args.host_commands, args.change)
     if args.cmd == "init":
         return init_command(args.folder, args.email)
+    if args.cmd in ("serve", "link", "mcp"):  # these work before setup: the website does it
+        from .mcp_command import link_command, mcp_command, serve_command
+        if args.cmd == "serve":
+            return serve_command(args.home, args.host, args.port)
+        if args.cmd == "link":
+            return link_command(args.home, args.url)
+        return mcp_command(args.home, args.client)
 
     cfg = load_config(args.config)
     if args.cmd == "telegram":
@@ -120,11 +131,8 @@ def main(argv: list[str] | None = None) -> int:
         return rules_command(cfg, args.action, args.args, args.category)
     if args.cmd == "skills":
         return skills_command(cfg, args.action, args.name)
-    if args.cmd in ("mcp", "clients", "export"):
-        from .mcp_command import clients_command, default_bind, export_command, mcp_command
-        if args.cmd == "mcp":
-            return mcp_command(cfg, args.mode, host=args.host or default_bind(), port=args.port,
-                               client=args.client, origins=args.origin)
+    if args.cmd in ("clients", "export"):
+        from .mcp_command import clients_command, export_command
         if args.cmd == "clients":
             return clients_command(cfg, args.action, args.name)
         return export_command(cfg, args.out)

@@ -63,7 +63,7 @@ def setup(tmp_path):
         return [m for m in MAILBOX if since is None or m.date >= since]
 
     gate = Gate(policy=lambda: rules["policy"], records=records, mail_search=search, reader=reader,
-                notify=notes.append, log=logged.append, now=lambda: NOW)
+                on_ask=lambda c, col, n: notes.append((c, col, n)), log=logged.append, now=lambda: NOW)
     return gate, rules, notes, logged, reader
 
 
@@ -78,13 +78,11 @@ def test_find_gives_only_what_the_rules_allow_and_says_where_it_came_from(setup)
     assert logged[-1] == {"type": "share", "client": "hermes", "tool": "find", "given": 2, "withheld": 1, "asked": []}
 
 
-def test_no_rule_means_nothing_and_one_note_to_the_owner(setup):
+def test_no_rule_means_nothing_and_a_note_for_the_website(setup):
     gate, _, notes, logged, _ = setup
     out = gate.call("hermes", "find", {"collection": "receipts"})
     assert out == {"items": [], "withheld": 1}
-    assert len(notes) == 1 and "hermes asked for your receipts" in notes[0] and "let hermes see receipts" in notes[0]
-    gate.call("hermes", "find", {"collection": "receipts"})
-    assert len(notes) == 1  # not again within the hour
+    assert notes == [("hermes", "receipts", 1)]  # the website shows it, with an Allow button
     assert logged[-1]["asked"] == ["receipts"]
     other = gate.call("claude", "find", {"collection": "contacts"})
     assert other["items"] == [] and len(notes) == 2

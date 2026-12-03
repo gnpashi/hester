@@ -20,4 +20,5 @@ COPY categories.yaml /app/categories.yaml
 USER hester
 VOLUME /data
 ENTRYPOINT ["python", "-m", "agent"]
-CMD ["bot", "--config", "/data/config.yaml"]
+CMD ["serve", "--home", "/data", "--host", "0.0.0.0", "--port", "8765"]
+EXPOSE 8765

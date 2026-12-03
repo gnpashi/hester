@@ -107,3 +107,68 @@ def init_folder(folder: str | Path, email: str, provider: str = "gmail", host: s
         (dest / ".env").write_text(ENV_TEMPLATE, encoding="utf-8")
         made.append(".env")
     return made
+
+
+# ------------------------------------------------------------------ older folders
+
+# Folders made before these rules existed lack them. Without the second, mail
+# from a sender in no category could reach an app allowed to read mail.
+APP_PROTECTIONS = ("bank-and-medical-not-to-apps", "unsorted-mail-not-to-apps")
+ADDED_RULES_FILE = "protect-apps.yaml"
+
+
+def upgrade_folder(folder: str | Path) -> list[str]:
+    """Bring a folder made by an older Hester up to date. Safe to run every
+    start: it changes only what is missing or left over. Returns what it did."""
+    import yaml
+
+    from .categories import PROTECTED, read_raw, write_raw
+    from .rules_file import load_policy
+
+    dest = Path(folder)
+    done = []
+
+    rules = dest / "rules"
+    if rules.is_dir():
+        have = {r.id for r in load_policy(rules).rules}
+        missing = [i for i in APP_PROTECTIONS if i not in have]
+        if missing:
+            starter = yaml.safe_load((STARTER_RULES / "protect.yaml").read_text(encoding="utf-8"))
+            add = [r for r in starter["rules"] if r["id"] in missing]
+            target = rules / ADDED_RULES_FILE
+            if target.exists():  # ours from before, and still short of a rule: add to it
+                old = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+                add = (old.get("rules") or []) + add
+            text = ("# Added by Hester when she was updated: rules every folder must have.\n"
+                    "# Deny wins over every allow rule.\n" + yaml.safe_dump({"rules": add}, sort_keys=False))
+            before = target.read_text(encoding="utf-8") if target.exists() else None
+            target.write_text(text, encoding="utf-8")
+            try:
+                load_policy(rules)  # with it, the rules must still load, or it is taken back
+            except Exception:
+                if before is None:
+                    target.unlink()
+                else:
+                    target.write_text(before, encoding="utf-8")
+                raise
+            done.append(f"added the rules {', '.join(missing)} ({ADDED_RULES_FILE})")
+
+    cats = dest / "categories.yaml"
+    if cats.is_file():
+        data = read_raw(cats)
+        # Older installs copied the test inbox's categories: senders at
+        # ".example" domains, which are reserved and never send real mail.
+        dropped = 0
+        for body in data.values():
+            for kind in ("domains", "addresses"):
+                keep = [v for v in body.get(kind, []) if not (v == "example" or v.endswith(".example"))]
+                dropped += len(body.get(kind, [])) - len(keep)
+                body[kind] = keep
+        for name in PROTECTED:
+            if name not in data:
+                data[name] = {"domains": [], "addresses": []}
+                dropped += 1
+        if dropped:
+            write_raw(cats, data)
+            done.append("removed the example senders from categories.yaml (sort yours on the website)")
+    return done

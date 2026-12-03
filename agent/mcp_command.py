@@ -9,8 +9,16 @@ from .web import Home, login_link, serve
 
 def serve_command(home: str, host: str, port: int) -> int:
     """The site and /mcp, in one process. Works before setup: the site does it."""
+    _upgrade(home)
     serve(Home(home), host, port)
     return 0
+
+
+def _upgrade(home: str, quiet: bool = False) -> None:
+    from .setup import upgrade_folder
+    for line in upgrade_folder(home):
+        if not quiet:
+            print(f"updated: {line}", flush=True)
 
 
 def link_command(home: str, url: str) -> int:
@@ -20,6 +28,7 @@ def link_command(home: str, url: str) -> int:
 
 def mcp_command(home: str, client: str) -> int:
     """MCP over stdio, for an app on this machine that starts Hester as a process."""
+    _upgrade(home, quiet=True)  # stdout is the MCP channel here
     h = Home(home)
     if client not in h.clients.names():
         raise SystemExit(f"{client!r} is not an app here: add it on the website first")

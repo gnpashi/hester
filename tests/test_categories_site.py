@@ -106,3 +106,23 @@ def test_sender_keys():
     with pytest.raises(ValueError):
         put(data, "nope", "x.com")
     assert not re.search("x", str(data["a"]))
+
+
+def test_the_mailbox_is_read_once_and_sorting_shows_at_once(b, home, monkeypatch):  # noqa: F811
+    calls = []
+
+    def counting(**q):
+        calls.append(q)
+        return list(MAILBOX)
+    monkeypatch.setattr(home, "_mail_search", counting)
+    home._senders = None
+    _, body, _ = b.get("/categories")
+    assert len(calls) == 1 and calls[0]["headers_only"] is True  # who wrote: headers only
+    assert "dana@gmail.com" in body.split("<h2>Categories")[0] and "Check again" in body
+    b.post("/categories", {"do": "put", "category": "personal", "value": "dana@gmail.com"})
+    _, body, _ = b.get("/categories")
+    b.get("/")
+    assert len(calls) == 1  # not read again: the list is filtered by the categories file
+    assert "dana@gmail.com" not in body.split("<h2>Categories")[0]
+    b.get("/categories", {"fresh": ["1"]})
+    assert len(calls) == 2  # "Check again" reads it again

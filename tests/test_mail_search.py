@@ -1,5 +1,6 @@
 """Searching the whole mailbox: Gmail search on Gmail, a small local version on the corpus."""
 
+import re
 from pathlib import Path
 
 from agent.categories import load_categories
@@ -74,8 +75,13 @@ class GmailImap:
         self.calls.append(("uid", command, *args, self.literal))
         if command == "SEARCH":
             return "OK", [b" ".join(sorted(self.messages, key=int))]
-        raw = self.messages[args[0]]
-        return "OK", [(f"1 (UID {args[0].decode()} FLAGS () BODY[] {{{len(raw)}}}".encode(), raw), b")"]
+        out = []
+        for n, uid in enumerate(args[0].split(b","), 1):  # one request for all of them
+            raw = self.messages[uid]
+            if "HEADER" in args[1]:
+                raw = re.split(rb"\r?\n\r?\n", raw, maxsplit=1)[0] + b"\r\n\r\n"
+            out += [(f"{n} (UID {uid.decode()} FLAGS (\\Seen) BODY[] {{{len(raw)}}}".encode(), raw), b")"]
+        return "OK", out
 
     def logout(self):
         pass
@@ -94,8 +100,25 @@ def test_imap_search_uses_gmail_syntax_and_finds_the_sent_folder(monkeypatch):
     assert search[2:] == ("CHARSET", "UTF-8", "X-GM-RAW", "חשבונית has:attachment".encode())
     assert len(items) == 2
     fetched = [c[2] for c in fake.calls if c[:2] == ("uid", "FETCH")]
-    assert fetched == [b"9", b"12"]  # the newest two
+    assert fetched == [b"9,12"]  # the newest two, in one request
     assert all("PEEK" in c[3] for c in fake.calls if c[:2] == ("uid", "FETCH"))
+
+
+def test_headers_only_lists_who_wrote_without_the_bodies(monkeypatch):
+    monkeypatch.setenv("TEST_IMAP_PW", "secret")
+    raws = {b"7": (CORPUS / "work-01-reschedule.eml").read_bytes(), b"12": (CORPUS / "bank-01-statement.eml").read_bytes()}
+    fake = GmailImap(raws)
+    cfg = ImapConfig(host="imap.test", user="u", password_env="TEST_IMAP_PW", authserv_id="mx.inbox.example")
+    items, seen = search_items(cfg, load_categories(ROOT / "tests" / "categories.yaml"), limit=10,
+                               headers_only=True, connect=fake)
+    (call,) = [c for c in fake.calls if c[:2] == ("uid", "FETCH")]
+    assert call[2] == b"7,12" and "BODY.PEEK[HEADER]" in call[3]
+    full = {i.id: i for i in ITEMS}
+    assert len(items) == 2
+    for it in items:  # the same sender, check and category as from the whole message, but no body
+        assert it.sender == full[it.id].sender and it.subject == full[it.id].subject
+        assert it.label == full[it.id].label and not it.body.strip()
+    assert len(seen) == 2  # flags read from the one answer
 
 
 def test_or_and_parentheses_in_local_search():

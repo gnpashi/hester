@@ -171,4 +171,24 @@ def upgrade_folder(folder: str | Path) -> list[str]:
         if dropped:
             write_raw(cats, data)
             done.append("removed the example senders from categories.yaml (sort yours on the website)")
+
+    # Apps from before the first call was noted: find it in the log, once.
+    from .mcp import CLIENTS_FILE
+    clients = dest / CLIENTS_FILE
+    if clients.is_file():
+        import json
+        data = json.loads(clients.read_text(encoding="utf-8") or "{}")
+        unknown = {n for n, v in data.items() if "first_used" not in v}
+        if unknown:
+            from . import log as flowlog
+            cfg = yaml.safe_load((dest / "config.yaml").read_text(encoding="utf-8")) if (dest / "config.yaml").is_file() else {}
+            first = {}
+            for x in flowlog.read(dest / ((cfg or {}).get("log") or "flows.jsonl")):
+                if x.get("type") == "share" and x.get("client") in unknown:
+                    first.setdefault(x["client"], x.get("ts"))
+            for n in unknown:
+                data[n]["first_used"] = first.get(n)  # None: not yet, and the log needn't be read again
+            tmp = clients.with_name(clients.name + ".tmp")
+            tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+            tmp.replace(clients)
     return done

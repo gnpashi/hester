@@ -39,6 +39,66 @@ def read(path: str | Path) -> Iterator[dict]:
             yield json.loads(line)
 
 
+def read_back(path: str | Path, *, limit: int, end: int | None = None,
+              keep=lambda e: True, stop=lambda e: False) -> tuple[list[dict], int]:
+    """The newest `limit` entries that `keep` accepts, newest first, read from
+    the end of the file (or from byte `end`) without reading the rest. Also
+    returns where to continue for older ones: the start of the last line
+    returned, or 0 when the start of the file was reached. `stop`: an entry
+    that ends the reading (like one from before today), not returned."""
+    p = Path(path)
+    if not p.is_file():
+        return [], 0
+    out: list[dict] = []
+    with p.open("rb") as f:
+        size = f.seek(0, 2)
+        pos = size if end is None else max(0, min(end, size))
+        buf = b""  # the bytes from pos to where reading stopped
+        while True:
+            while True:  # take whole lines off the end of buf
+                j = len(buf)
+                while j and buf[j - 1:j] == b"\n":
+                    j -= 1
+                if j == 0:
+                    buf = b""
+                    break
+                i = buf.rfind(b"\n", 0, j)
+                if i == -1 and pos > 0:
+                    break  # the line may start further back: read more first
+                line, start = buf[i + 1:j], pos + i + 1
+                buf = buf[:i + 1] if i >= 0 else b""
+                entry = json.loads(line)
+                if stop(entry):
+                    return out, 0
+                if keep(entry):
+                    out.append(entry)
+                    if len(out) == limit:
+                        return out, start
+            if pos == 0:
+                return out, 0
+            step = min(65536, pos)
+            pos -= step
+            f.seek(pos)
+            buf = f.read(step) + buf
+
+
+def read_from(path: str | Path, offset: int) -> tuple[list[dict], int]:
+    """Entries added after byte `offset`, and the new end. A shorter file
+    (rotated or replaced) is read from the start."""
+    p = Path(path)
+    if not p.is_file():
+        return [], 0
+    with p.open("rb") as f:
+        size = f.seek(0, 2)
+        if size < offset:
+            offset = 0
+        f.seek(offset)
+        data = f.read()
+    end = offset + data.rfind(b"\n") + 1  # whole lines only
+    lines = data[: end - offset].split(b"\n")
+    return [json.loads(x) for x in lines if x.strip()], end
+
+
 def format_entry(e: dict) -> str:
     t = e["type"]
     if t == "share":

@@ -90,9 +90,9 @@ class Home:
         from .config import rules_path
         return rules_path(self._need())
 
-    def _mail_search(self, search=None, since=None, limit=200, folder="inbox"):
+    def _mail_search(self, search=None, since=None, limit=200, folder="inbox", headers_only=False):
         from .config import mail_store
-        store = mail_store(self._need())
+        store = mail_store(self._need(), headers_only=headers_only)
         if store.searcher is not None:
             items, _ = store.searcher(search=search, folder=folder, since=since, until=None, limit=limit)
             return items
@@ -102,6 +102,8 @@ class Home:
         from .config import log_path
         from .log import write_share
         write_share(log_path(self._need()), entry, self.now())
+        if entry.get("client"):
+            self.clients.mark_used(entry["client"], self.now())
 
     def categories_path(self) -> Path:
         cfg = self.cfg() or {}
@@ -112,18 +114,37 @@ class Home:
         p = self.categories_path()
         return load_categories(p).names() if p.is_file() else []
 
-    def recent_senders(self, days: int = 30) -> list[dict]:
-        """Who wrote lately and is in no category, most mail first. Reads the mailbox."""
+    SENDERS_FOR = 600  # seconds the list of who wrote is kept before the mailbox is read again
+
+    def recent_senders(self, days: int = 30, fresh: bool = False) -> list[dict]:
+        """Who wrote lately and is in no category, most mail first. Reading the
+        mailbox is slow, so who wrote is kept for a while; whether they are
+        sorted is checked against the categories file every time, so sorting
+        someone takes them off the list at once."""
+        import time
         from datetime import timedelta
-        seen: dict[str, dict] = {}
-        for it in self._mail_search(since=self.now() - timedelta(days=days), limit=300):
-            if not it.sender or any(o.categories for o in it.label.origins):
-                continue
-            s = seen.setdefault(it.sender, {"address": it.sender, "name": it.display_name, "n": 0,
-                                            "verified": all(o.sender_verified for o in it.label.origins),
-                                            "subject": it.subject})
-            s["n"] += 1
-        return sorted(seen.values(), key=lambda s: -s["n"])[:60]
+
+        from .categories import load_categories
+        hit = getattr(self, "_senders", None)
+        if fresh or not hit or hit[1] != days or time.monotonic() - hit[0] > self.SENDERS_FOR:
+            seen: dict[str, dict] = {}
+            for it in self._mail_search(since=self.now() - timedelta(days=days), limit=300, headers_only=True):
+                if not it.sender:
+                    continue
+                s = seen.setdefault(it.sender, {"address": it.sender, "name": it.display_name, "n": 0,
+                                                "verified": all(o.sender_verified for o in it.label.origins),
+                                                "subject": it.subject,
+                                                "sorted": any(o.categories for o in it.label.origins)})
+                s["n"] += 1
+            hit = self._senders = (time.monotonic(), days, sorted(seen.values(), key=lambda s: -s["n"]), self.now())
+        p = self.categories_path()
+        cats = load_categories(p) if p.is_file() else None
+        return [s for s in hit[2] if not s["sorted"] and not (cats and cats.categorize(s["address"]))][:60]
+
+    def senders_checked(self):
+        """When the mailbox was last read for the list of who wrote (None: not yet)."""
+        hit = getattr(self, "_senders", None)
+        return hit[3] if hit else None
 
 
 class _LazyReader:
@@ -588,7 +609,7 @@ class Site:
         if path == "/categories":
             return self._categories(method, form, query)
         if path == "/activity":
-            return 200, self._activity(), {}
+            return 200, self._activity(query), {}
         if path == "/settings":
             return 200, self._settings(), {}
         if path == "/data":
@@ -753,26 +774,40 @@ class Site:
         ]
 
     def _today(self) -> dict[str, dict]:
-        """Per app, since midnight: calls, items given, items held back."""
+        """Per app, since midnight: calls, items given, items held back. The
+        first time, read from the end of the log back to midnight only; then
+        only the lines added since."""
         from . import log as flowlog
         from .config import log_path
+        path = log_path(self.home._need())
         day = self.home.now().date().isoformat()
-        out: dict[str, dict] = {}
-        for x in flowlog.read(log_path(self.home._need())):
+        st = getattr(self, "_logstate", None)
+        if not st or st["path"] != path or st["day"] != day:
+            size = path.stat().st_size if path.is_file() else 0
+            today, _ = flowlog.read_back(path, limit=10**9, end=size,
+                                         keep=lambda x: x.get("type") == "share",
+                                         stop=lambda x: str(x.get("ts", ""))[:10] < day)
+            st = self._logstate = {"path": path, "day": day, "offset": size, "today": {}}
+            new = today[::-1]
+        else:
+            new, end = flowlog.read_from(path, st["offset"])
+            if end < st["offset"]:  # the log was replaced: start again
+                self._logstate = None
+                return self._today()
+            st["offset"] = end
+        for x in new:
             if x.get("type") != "share" or not str(x.get("ts", "")).startswith(day):
                 continue
-            t = out.setdefault(x["client"], {"calls": 0, "given": 0, "withheld": 0, "last": ""})
+            t = st["today"].setdefault(x["client"], {"calls": 0, "given": 0, "withheld": 0, "last": ""})
             t["calls"] += 1
             t["given"] += int(x.get("given") or 0)
             t["withheld"] += int(x.get("withheld") or 0)
             t["last"] = x["ts"]
-        return out
+        return st["today"]
 
     def _used(self) -> set[str]:
-        """Apps that have called Hester at least once."""
-        from . import log as flowlog
-        from .config import log_path
-        return {x["client"] for x in flowlog.read(log_path(self.home._need())) if x.get("type") == "share"}
+        """Apps that have called Hester at least once (noted at their first call)."""
+        return self.home.clients.used()
 
     def _home(self) -> str:
         from .app_rules import permissions
@@ -847,17 +882,10 @@ class Site:
         return page("Home", "".join(parts))
 
     def _unsorted_count(self) -> int:
-        """Senders to sort, from the mailbox: kept for 10 minutes, since it searches the mailbox."""
-        import time
-        hit = getattr(self, "_unsorted", None)
-        if hit and time.monotonic() - hit[0] < 600:
-            return hit[1]
         try:
-            n = len(self.home.recent_senders())
+            return len(self.home.recent_senders())
         except Exception:  # the mailbox didn't answer: say nothing rather than fail the page
             return 0
-        self._unsorted = (time.monotonic(), n)
-        return n
 
     def _settings(self) -> str:
         h = self.home
@@ -879,8 +907,6 @@ class Site:
     # ---------------------------------------------------------- mail categories
 
     def _categories(self, method, form, query):
-        if method == "POST":
-            self._unsorted = None
         from .categories import (PROTECTED, add_category, put, read_raw, remove_category, take_out,
                                  write_raw)
         h = self.home
@@ -925,7 +951,7 @@ class Site:
 
         # senders waiting to be sorted
         try:
-            senders = h.recent_senders()
+            senders = h.recent_senders(fresh=bool(query.get("fresh")))
             err = ""
         except Exception as ex:  # noqa: BLE001: the mailbox may be unreachable; the rest of the page still works
             senders, err = [], f"Couldn't read the mailbox ({type(ex).__name__})."
@@ -946,7 +972,10 @@ class Site:
                 <option value="" selected disabled>choose a category</option>{options}</select>
                 <button>Put it there</button></div></form>""")
         waiting = "".join(rows) or f'<p class="muted">{e(err) if err else "Every sender from the last 30 days is sorted."}</p>'
-        parts.append(f"""<h2>Senders to sort</h2><div class="card"><p class="muted">From the last 30 days, in no
+        checked = h.senders_checked()
+        when = (f'<p class="muted" style="font-size:13px;margin:0">Checked at {e(checked.strftime("%H:%M"))} · '
+                f'<a href="/categories?fresh=1">Check again</a></p>') if checked and not err else ""
+        parts.append(f"""<h2>Senders to sort</h2>{when}<div class="card"><p class="muted">From the last 30 days, in no
             category yet. Their mail goes to no app until you put them somewhere.</p>{waiting}</div>""")
 
         # the categories themselves
@@ -1084,16 +1113,30 @@ class Site:
 
     # ---------------------------------------------------------- activity and data
 
-    def _activity(self) -> str:
+    ACTIVITY_PAGE = 100
+
+    def _activity(self, query=None) -> str:
+        """The newest calls first, read from the end of the log, a page at a time."""
         from . import log as flowlog
         from .config import log_path
-        entries = [x for x in flowlog.read(log_path(self.home.cfg())) if x.get("type") == "share"][-100:][::-1]
+        try:
+            before = int((query or {}).get("before", [""])[0])
+        except ValueError:
+            before = None
+        entries, more = flowlog.read_back(log_path(self.home.cfg()), limit=self.ACTIVITY_PAGE, end=before,
+                                          keep=lambda x: x.get("type") == "share")
         rows = "".join(
             f"<tr><td>{e(x['ts'][:16].replace('T', ' '))}</td><td>{e(x['client'])}</td><td>{e(x['tool'])}</td>"
             f"<td>{e(x.get('given', 0))}</td><td>{e(x.get('withheld', 0))}</td></tr>" for x in entries)
         table = (f"<table><tr><th>When</th><th>App</th><th>Asked</th><th>Got</th><th>Held back</th></tr>{rows}</table>"
                  if rows else '<p class="muted">No app has asked for anything yet.</p>')
-        return page("Activity", f"<h1>Activity</h1><div class='card'>{table}</div>")
+        nav = []
+        if before is not None:
+            nav.append('<a href="/activity">Newest</a>')
+        if more and len(entries) == self.ACTIVITY_PAGE:
+            nav.append(f'<a href="/activity?before={more}">Older</a>')
+        links = f'<p class="row" style="justify-content:flex-start;gap:16px">{" ".join(nav)}</p>' if nav else ""
+        return page("Activity", f"<h1>Activity</h1><div class='card' style='overflow-x:auto'>{table}</div>{links}")
 
     def _data(self) -> str:
         recs = self.home.records()

@@ -84,3 +84,37 @@ def test_settings_holds_the_mailbox_and_signing_in(home):  # noqa: F811
     assert '<a href="/settings" aria-current=page>' in body  # Signing in lives under Settings
     _, body, _ = b.get("/")
     assert "Sign out everywhere" not in body
+
+
+def test_activity_comes_in_pages_newest_first(home):  # noqa: F811
+    from agent.log import write_share
+    b = set_up(home)
+    log = home.folder / "flows.jsonl"
+    for i in range(250):
+        write_share(log, {"type": "share", "client": "hermes", "tool": f"t{i}", "given": i, "withheld": 0}, NOW)
+    _, body, _ = b.get("/activity")
+    tools = re.findall(r"<td>(t\d+)</td>", body)
+    assert tools[0] == "t249" and len(tools) == 100 and "Older" in body
+    older = re.search(r'href="/activity\?before=(\d+)"', body)[1]
+    _, body, _ = b.get("/activity", {"before": [older]})
+    tools = re.findall(r"<td>(t\d+)</td>", body)
+    assert tools[0] == "t149" and tools[-1] == "t50"
+    older = re.search(r'href="/activity\?before=(\d+)"', body)[1]
+    _, body, _ = b.get("/activity", {"before": [older]})
+    tools = re.findall(r"<td>(t\d+)</td>", body)
+    assert tools == [f"t{i}" for i in range(49, -1, -1)] and "Older" not in body and "Newest" in body
+
+
+def test_home_reads_only_what_was_added_to_the_log(home, monkeypatch):  # noqa: F811
+    from agent import log as flowlog
+    b = set_up(home)
+    b.post("/apps", {"name": "hermes"})
+    home.gate.call("hermes", "find", {"collection": "contacts"})
+    b.get("/")
+    offsets = []
+    real = flowlog.read_from
+    monkeypatch.setattr(flowlog, "read_from", lambda p, off: offsets.append(off) or real(p, off))
+    home.gate.call("hermes", "find", {"collection": "contacts"})
+    _, body, _ = b.get("/")
+    assert offsets and offsets[0] > 0  # from where it stopped, not from the start
+    assert "<b>2</b> calls" in body.split("<h2>Today</h2>")[1]

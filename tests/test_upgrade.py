@@ -77,3 +77,20 @@ def test_a_new_folder_is_left_alone(tmp_path):
 
 def test_an_empty_folder_is_left_alone(tmp_path):
     assert upgrade_folder(tmp_path) == [] and not any(tmp_path.iterdir())
+
+
+def test_apps_from_before_get_their_first_call_from_the_log(tmp_path):
+    import json
+    (tmp_path / "clients.json").write_text(json.dumps({
+        "hermes": {"sha256": "x", "created": "2026-11-01T00:00:00"},
+        "claude": {"sha256": "y", "created": "2026-11-01T00:00:00"}}), encoding="utf-8")
+    (tmp_path / "flows.jsonl").write_text(
+        json.dumps({"ts": "2026-11-02T10:00:00+02:00", "type": "share", "client": "hermes", "tool": "find"}) + "\n"
+        + json.dumps({"ts": "2026-11-03T10:00:00+02:00", "type": "share", "client": "hermes", "tool": "find"}) + "\n",
+        encoding="utf-8")
+    upgrade_folder(tmp_path)
+    data = json.loads((tmp_path / "clients.json").read_text(encoding="utf-8"))
+    assert data["hermes"]["first_used"] == "2026-11-02T10:00:00+02:00" and data["claude"]["first_used"] is None
+    (tmp_path / "flows.jsonl").unlink()
+    upgrade_folder(tmp_path)  # known now: the log isn't needed again
+    assert json.loads((tmp_path / "clients.json").read_text(encoding="utf-8")) == data

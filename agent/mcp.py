@@ -98,7 +98,7 @@ class Clients:
         if name in data:
             raise ValueError(f"{name} is already a client; remove it first to get a new token")
         token = "pa_" + secrets.token_urlsafe(32)
-        data[name] = {"sha256": _hash(token), "created": now.isoformat(timespec="seconds")}
+        data[name] = {"sha256": _hash(token), "created": now.isoformat(timespec="seconds"), "first_used": None}
         self._save(data)
         return token
 
@@ -111,6 +111,16 @@ class Clients:
 
     def names(self) -> dict:
         return {k: v.get("created", "") for k, v in sorted(self._load().items())}
+
+    def mark_used(self, name: str, now: datetime) -> None:
+        """Note an app's first call (written once), so the website knows it's connected."""
+        data = self._load()
+        if name in data and not data[name].get("first_used"):
+            data[name]["first_used"] = now.isoformat(timespec="seconds")
+            self._save(data)
+
+    def used(self) -> set[str]:
+        return {k for k, v in self._load().items() if v.get("first_used")}
 
     def who(self, token: str | None) -> str | None:
         if not token:

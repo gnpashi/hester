@@ -81,14 +81,14 @@ def _quoted(name: str) -> str:
 
 def search_items(cfg: ImapConfig, categories: CategoryMap, *, search: str | None = None, folder: str = "inbox",
                  since: datetime | None = None, until: datetime | None = None, limit: int = 50,
-                 connect=imaplib.IMAP4_SSL) -> tuple[list[Item], set[str]]:
+                 headers_only: bool = False, connect=imaplib.IMAP4_SSL) -> tuple[list[Item], set[str]]:
     """Search the whole mailbox, not only the last few days: Gmail's own search
     syntax ("from:dana has:attachment older_than:1y") on Gmail, plain text
-    search elsewhere. The newest `limit` matches. Read-only, like fetch_items.
+    search elsewhere. The newest `limit` matches, fetched in one request.
+    Read-only: BODY.PEEK never marks anything as seen.
 
-    The search text comes from the plan, which comes from the owner's words.
-    Searching by content is safe for the labels: whatever is done with the
-    results carries their labels (and, in a loop or an "if", the pc label)."""
+    `headers_only`: sender, subject, date and the provider's sender check, no
+    body or attachments. Enough to list who wrote, and much faster."""
     if folder not in FOLDERS:
         raise ValueError(f"folder must be one of {FOLDERS}")
     if search is not None and (not isinstance(search, str) or len(search) > MAX_SEARCH):
@@ -123,13 +123,13 @@ def search_items(cfg: ImapConfig, categories: CategoryMap, *, search: str | None
 
         items: list[Item] = []
         seen: set[str] = set()
-        for uid in uids:
-            status, parts = conn.uid("FETCH", uid, "(FLAGS BODY.PEEK[])")
-            if status != "OK":
-                continue
-            raw, flags = _raw_and_flags(parts)
-            if raw is None:
-                continue
+        if not uids:
+            return items, seen
+        what = "(UID FLAGS BODY.PEEK[HEADER])" if headers_only else "(UID FLAGS BODY.PEEK[])"
+        status, parts = conn.uid("FETCH", b",".join(u if isinstance(u, bytes) else str(u).encode() for u in uids), what)
+        if status != "OK":
+            raise RuntimeError("IMAP fetch failed")
+        for raw, flags in _messages(parts):
             try:
                 item = parse_message(raw, authserv_id=cfg.authserv_id, categories=categories)
             except ValueError:
@@ -145,17 +145,18 @@ def search_items(cfg: ImapConfig, categories: CategoryMap, *, search: str | None
             pass
 
 
-def _raw_and_flags(parts) -> tuple[bytes | None, str]:
-    raw, flags = None, ""
+def _messages(parts) -> list[tuple[bytes, str]]:
+    """(raw message, flags) for each message in a FETCH answer. Each message
+    is a tuple (its header line, the literal); FLAGS may come before the
+    literal or in the bytes right after it."""
+    out: list[list] = []
     for part in parts or []:
         if isinstance(part, tuple) and len(part) >= 2:
-            header = part[0].decode(errors="replace") if isinstance(part[0], bytes) else str(part[0])
-            raw = part[1]
-            m = re.search(r"FLAGS \(([^)]*)\)", header)
-            if m:
-                flags = m.group(1)
-        elif isinstance(part, bytes):
+            head = part[0].decode(errors="replace") if isinstance(part[0], bytes) else str(part[0])
+            m = re.search(r"FLAGS \(([^)]*)\)", head)
+            out.append([part[1], m.group(1) if m else ""])
+        elif isinstance(part, bytes) and out:
             m = re.search(rb"FLAGS \(([^)]*)\)", part)
             if m:
-                flags = m.group(1).decode(errors="replace")
-    return raw, flags
+                out[-1][1] = m.group(1).decode(errors="replace")
+    return [(raw, flags) for raw, flags in out if isinstance(raw, bytes)]

@@ -60,14 +60,15 @@ def records_for(cfg: dict):
     return Records(base / cfg.get("records", "records.sqlite"), load_collections(base / "collections"))
 
 
-def mail_store(cfg: dict) -> MemoryStore:
-    """The mailbox, searched on demand (IMAP), or a folder of .eml files (tests, demo)."""
+def mail_store(cfg: dict, headers_only: bool = False) -> MemoryStore:
+    """The mailbox, searched on demand (IMAP), or a folder of .eml files (tests, demo).
+    `headers_only`: who wrote and when, without bodies (much faster)."""
     base: Path = cfg["_base"]
     categories = load_categories(base / cfg.get("categories", "categories.yaml"))
     src = cfg.get("source", {})
     if src.get("type") == "imap":
         imap_cfg = ImapConfig(**{k: v for k, v in src.items() if k != "type"})
-        return MemoryStore([], searcher=lambda **q: search_items(imap_cfg, categories, **q))
+        return MemoryStore([], searcher=lambda **q: search_items(imap_cfg, categories, headers_only=headers_only, **q))
     if src.get("type") == "eml":
         return MemoryStore(load_folder(base / src["path"], authserv_id=src["authserv_id"], categories=categories))
     raise SystemExit("config: source.type must be 'eml' or 'imap'")

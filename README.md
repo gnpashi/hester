@@ -47,6 +47,12 @@ it to you. A link works once: when you sign in with it, nobody else can. If it
 says it was already used and you didn't use it, get a new one
 (`./hester link` on the server), sign in, and press "Sign out everywhere".
 
+After that, set a **password** on the site (Settings > Signing in), and, when
+the site is on HTTPS, add a **passkey** (fingerprint, face or your device's
+PIN), so you don't need the server to sign in. A link from the server always
+works too. Lost the password or a device? `./hester reset-login` on the server
+removes the password, the passkeys and every session, and gives you a link.
+
 ## Opening the website
 
 You choose how the site (and `/mcp`, for your apps) is reached, and can change
@@ -131,6 +137,7 @@ counted in `withheld`.
 | Command | What it does |
 |---|---|
 | `./hester link` | A one-time link to sign in to the website. |
+| `./hester reset-login` | Removes the website password, passkeys and sessions; gives a link. |
 | `./hester open ...` | How the site is reached (see [Opening the website](#opening-the-website)). |
 | `./hester status` / `logs` | Is it running? What is it doing? |
 | `./hester log` | What apps asked for, what they got, what was held back. |
@@ -155,7 +162,8 @@ updating never touches it.
   more is `mail_read`: a separate model with no tools reads that one email
   and answers, and the answer is marked untrusted.
 - **Your website only.** Signing in needs a one-time link from the server,
-  even when the site is public. Sessions are cookies the browser keeps from
+  your password (10 wrong tries stop password sign-in for 15 minutes), or a
+  passkey, which works only on this site's own address. Sessions are cookies the browser keeps from
   other sites (and sends only over HTTPS when the site has it), every form
   carries a token, and other sites can't call `/mcp` from your browser.
   Each app has its own token, kept only as a hash.
@@ -184,7 +192,7 @@ Python 3.11+:
 ```
 python -m venv .venv
 .venv\Scripts\activate          # Windows; on macOS/Linux: source .venv/bin/activate
-pip install "pyyaml>=6,<7" "anthropic>=2,<3" tzdata pytest
+pip install "pyyaml>=6,<7" "anthropic>=2,<3" tzdata "cryptography>=44" pytest
 python -m pytest                # offline, no key needed
 python -m agent serve --home ./data      # the site and /mcp on 127.0.0.1:8765
 python -m agent link  --home ./data      # a sign-in link

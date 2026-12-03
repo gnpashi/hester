@@ -98,6 +98,9 @@ def main(argv: list[str] | None = None) -> int:
     lk = sub.add_parser("link", help="a one-time link to sign in to the website")
     lk.add_argument("--home", default=".")
     lk.add_argument("--url", default="http://127.0.0.1:8765", help="the address you open the site at")
+    rl = sub.add_parser("reset-login", help="remove the website password, passkeys and sessions; print a link")
+    rl.add_argument("--home", default=".")
+    rl.add_argument("--url", default="http://127.0.0.1:8765")
     mcp = sub.add_parser("mcp", help="MCP over stdio, for an app on this machine")
     mcp.add_argument("mode", choices=["stdio"])
     mcp.add_argument("--home", default=".")
@@ -116,11 +119,16 @@ def main(argv: list[str] | None = None) -> int:
         return wizard_command(args.home, args.reconfigure, args.host_commands, args.change)
     if args.cmd == "init":
         return init_command(args.folder, args.email)
-    if args.cmd in ("serve", "link", "mcp"):  # these work before setup: the website does it
+    if args.cmd in ("serve", "link", "reset-login", "mcp"):  # these work before setup: the website does it
         from .mcp_command import link_command, mcp_command, serve_command
         if args.cmd == "serve":
             return serve_command(args.home, args.host, args.port)
         if args.cmd == "link":
+            return link_command(args.home, args.url)
+        if args.cmd == "reset-login":
+            from .web import Home
+            Home(args.home).access.reset_login()
+            print("The password, the passkeys and every session are removed.")
             return link_command(args.home, args.url)
         return mcp_command(args.home, args.client)
 

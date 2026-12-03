@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import html
 import io
+import json
 import os
 import re
 from datetime import datetime
@@ -212,13 +213,14 @@ class Site:
         """(status, html, extra headers). The handler is a thin layer over this, so tests call it directly."""
         now = self.home.now()
         self.host, self.https = host, https or self.public_url.startswith("https://")
-        if path == "/login":
-            return self._login(method, query, form, now)
+        if path in ("/login", "/login/passkey", "/login/passkey/options"):
+            if method == "POST" and not same_origin:
+                return 403, page("Refused", "<h1>Refused</h1><p>That form didn't come from this site.</p>",
+                                 nav=False), {}
+            return self._login(method, path, query, form, now)
         if not self.home.access.session_ok(cookie, now):
             if path == "/signed-out":
-                return 200, page("Signed out", """<h1>Hester</h1><div class="card">
-                    <p>To sign in, run this on the server and open the link it gives:</p>
-                    <pre>./hester link</pre></div>""", nav=False), {}
+                return 200, self._sign_in_page(), {}
             return 303, "", {"Location": "/signed-out"}
         if path == "/signed-out":
             return 303, "", {"Location": "/"}
@@ -234,22 +236,181 @@ class Site:
             body = body.replace("{csrf}", self.hidden(cookie))
         return status, body, extra
 
-    def _login(self, method, query, form, now):
+    def _signed_in(self, token: str) -> tuple[int, str, dict]:
+        cookie = (f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={30 * 86400}"
+                  + ("; Secure" if self.https else ""))
+        return 303, "", {"Location": "/", "Set-Cookie": cookie}
+
+    def passkey_site(self) -> tuple[str, str] | None:
+        """(rp id, origin) when passkeys can work: the site has an https address of its own."""
+        if not self.public_url.startswith("https://"):
+            return None
+        return urlparse(self.public_url).hostname or None, self.public_url
+
+    def _sign_in_page(self, message: str = "") -> str:
+        acc = self.home.access
+        parts = ["<h1>Sign in</h1>"]
+        if message:
+            parts.append(f'<p class="warn">{e(message)}</p>')
+        if acc.has_password():
+            parts.append("""<div class="card"><form method="post" action="/login">
+                <label for="pw">Password</label>
+                <input type="password" id="pw" name="password" autocomplete="current-password" autofocus required>
+                <p><button>Sign in</button></p></form></div>""")
+        if self.passkey_site() and acc.passkeys():
+            parts.append("""<div class="card"><button type="button" id="pk">Sign in with a passkey</button>
+                <span id="pkmsg" class="muted"></span>
+                <form id="pkf" method="post" action="/login/passkey" hidden>
+                <input name="cred"><input name="client"><input name="auth"><input name="sig"></form></div>"""
+                         + PASSKEY_SIGN_IN_JS)
+        parts.append("""<div class="card"><p class="muted">Or, on the server, get a one-time link:</p>
+            <pre>./hester link</pre></div>""")
+        return page("Sign in", "".join(parts), nav=False)
+
+    def _login(self, method, path, query, form, now):
+        acc = self.home.access
+        site = self.passkey_site()
+        if path == "/login/passkey/options":
+            if not site or method != "GET":
+                return 404, "", {}
+            return 200, json.dumps({"challenge": acc.new_challenge("login", now), "rp": site[0]}), _JSON
+        if path == "/login/passkey":
+            if not site or method != "POST":
+                return 404, "", {}
+            from .passkeys import PasskeyError, challenge_of, check_assertion, unb64u
+            try:
+                client = unb64u(form.get("client", ""))
+                if not acc.use_challenge(challenge_of(client), "login", now):
+                    raise PasskeyError("too old: try again")
+                stored = acc.passkey(form.get("cred", ""))
+                if stored is None:
+                    raise PasskeyError("this passkey isn't on this site (it may have been removed)")
+                count = check_assertion(cose=stored[0], stored_count=stored[1], client_data_json=client,
+                                        authenticator_data=unb64u(form.get("auth", "")),
+                                        signature=unb64u(form.get("sig", "")), rp_id=site[0], origin=site[1])
+            except PasskeyError as err:
+                return 200, self._sign_in_page(f"That passkey didn't work: {err}."), {}
+            acc.passkey_used(form["cred"], count, now)
+            return self._signed_in(acc.new_session(now))
         if method == "GET":
             code = (query.get("code") or [""])[0]
+            if not code:
+                return 303, "", {"Location": "/signed-out"}
             return 200, page("Sign in", f"""<h1>Sign in</h1><div class="card">
                 <p>This link works once. Press the button to sign in on this device.</p>
                 <form method="post" action="/login"><input type="hidden" name="code" value="{e(code)}">
                 <button>Sign in</button></form></div>""", nav=False), {}
-        token = self.home.access.use_code(form.get("code", ""), now)
+        if "password" in form:
+            if acc.locked(now):
+                return 200, self._sign_in_page("Too many wrong passwords. Wait 15 minutes, or get a link "
+                                               "on the server."), {}
+            if not acc.password_ok(form["password"], now):
+                return 200, self._sign_in_page("Wrong password."), {}
+            return self._signed_in(acc.new_session(now))
+        token = acc.use_code(form.get("code", ""), now)
         if token is None:
             return 200, page("Sign in", """<h1>This link doesn't work</h1><div class="card">
                 <p>It was already used, or it is older than 15 minutes. On the server, get a new one:</p>
                 <pre>./hester link</pre><p class="muted">If you never opened it, someone else did: get a new
                 link, sign in, and press "Sign out everywhere" on the home page.</p></div>""", nav=False), {}
-        cookie = (f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={30 * 86400}"
-                  + ("; Secure" if self.https else ""))
-        return 303, "", {"Location": "/", "Set-Cookie": cookie}
+        return self._signed_in(token)
+
+    # ---------------------------------------------------------- password and passkeys
+
+    def _security(self, method, path, form):
+        acc, now = self.home.access, self.home.now()
+        site = self.passkey_site()
+        msg = ""
+        if path == "/security/passkey/options" and method == "GET":
+            if not site:
+                return 404, "", {}
+            return 200, json.dumps({"challenge": acc.new_challenge("register", now), "rp": site[0],
+                                    "user": "aGVzdGVyLW93bmVy", "name": f"owner@{site[0]}",
+                                    "exclude": [k["id"] for k in acc.passkeys()]}), _JSON
+        if method == "POST":
+            def current_ok() -> bool:  # only where a password is asked for: wrong ones count
+                return not acc.has_password() or acc.password_ok(form.get("current", ""), now)
+            if path == "/security/password":
+                new = form.get("new", "")
+                if not current_ok():
+                    msg = "Your current password is wrong."
+                elif new != form.get("again", ""):
+                    msg = "The two new passwords aren't the same."
+                else:
+                    try:
+                        acc.set_password(new)
+                        return 303, "", {"Location": "/security?done=password"}
+                    except ValueError as err:
+                        msg = str(err)
+            elif path == "/security/password/remove":
+                if not current_ok():
+                    msg = "Your current password is wrong."
+                else:
+                    acc.remove_password()
+                    return 303, "", {"Location": "/security?done=removed"}
+            elif path == "/security/passkey" and site:
+                from .passkeys import PasskeyError, challenge_of, check_registration, unb64u
+                try:
+                    client = unb64u(form.get("client", ""))
+                    if not acc.use_challenge(challenge_of(client), "register", now):
+                        raise PasskeyError("too old: try again")
+                    key = check_registration(raw_id=form.get("cred", ""), client_data_json=client,
+                                             attestation_object=unb64u(form.get("att", "")),
+                                             rp_id=site[0], origin=site[1])
+                    acc.add_passkey(key.id, form.get("name", "").strip(), key.cose, key.sign_count, now)
+                    return 303, "", {"Location": "/security?done=passkey"}
+                except (PasskeyError, ValueError) as err:
+                    msg = f"No passkey was added: {err}"
+            elif path == "/security/passkey/remove":
+                acc.remove_passkey(form.get("id", ""))
+                return 303, "", {"Location": "/security"}
+        return 200, self._security_page(msg), {}
+
+    def _security_page(self, msg: str) -> str:
+        acc = self.home.access
+        site = self.passkey_site()
+        has = acc.has_password()
+        parts = ["<h1>Signing in</h1>"]
+        if msg:
+            parts.append(f'<p class="warn">{e(msg)}</p>')
+        current = ('<label for="cur">Current password</label><input type="password" id="cur" name="current" '
+                   'autocomplete="current-password" required>') if has else ""
+        parts.append(f"""<h2>Password</h2><div class="card">
+            <p class="muted">{'A password is set.' if has else 'No password yet: you sign in with a link from the server.'}
+            At least 12 characters. After 10 wrong tries, password sign-in waits 15 minutes.</p>
+            <form method="post" action="/security/password">{{csrf}}{current}
+            <label for="new">New password</label><input type="password" id="new" name="new" autocomplete="new-password" required minlength="12">
+            <label for="again">Again</label><input type="password" id="again" name="again" autocomplete="new-password" required minlength="12">
+            <p><button>{'Change the password' if has else 'Set a password'}</button></p></form>""")
+        if has:
+            parts.append("""<form method="post" action="/security/password/remove">{csrf}
+                <label for="cur2">To remove the password, your current one</label>
+                <input type="password" id="cur2" name="current" autocomplete="current-password" required>
+                <p><button class="danger">Remove the password</button></p></form>""")
+        parts.append("</div>")
+        keys = acc.passkeys()
+        rows = "".join(
+            f"""<div class="row"><span><b>{e(k['name'])}</b> <span class="muted">added {e(k['created'][:10])}
+            {('· last used ' + e(k['used'][:10])) if k['used'] else '· not used yet'}</span></span>
+            <form class="inline" method="post" action="/security/passkey/remove">{{csrf}}
+            <input type="hidden" name="id" value="{e(k['id'])}"><button class="plain">Remove</button></form></div>"""
+            for k in keys) or '<p class="muted">No passkeys yet.</p>'
+        if site:
+            add = ("""<form id="pkf" method="post" action="/security/passkey" class="row" style="margin-top:12px">{csrf}
+                <input type="text" name="name" placeholder="name, e.g. my phone" style="flex:1" maxlength="60">
+                <input type="hidden" name="cred"><input type="hidden" name="client"><input type="hidden" name="att">
+                <button type="button" id="addpk">Add a passkey</button></form><p id="pkmsg" class="warn"></p>"""
+                   + PASSKEY_ADD_JS)
+        else:
+            add = (f'<p class="muted">Passkeys need the site on HTTPS. On the server: '
+                   f'<code>./hester open cloudflare</code> or <code>./hester open https</code>.</p>')
+        parts.append(f"""<h2>Passkeys</h2><div class="card"><p class="muted">Sign in with your fingerprint,
+            face or your device's PIN. Nothing to remember or to steal, and it doesn't work on a fake site.</p>
+            {rows}{add}</div>""")
+        parts.append("""<p class="muted">A link from the server (<code>./hester link</code>) always works too.
+            Lost your password or a device? On the server, <code>./hester reset-login</code> removes the
+            password, the passkeys and every session, and gives you a link.</p>""")
+        return page("Signing in", "".join(parts))
 
     # ---------------------------------------------------------- routes
 
@@ -261,6 +422,15 @@ class Site:
         if path == "/logout-all" and method == "POST":
             h.access.end_all_sessions()
             return 303, "", {"Location": "/signed-out", "Set-Cookie": f"{COOKIE}=; Max-Age=0; Path=/"}
+        if path == "/security" and method == "GET":
+            done = {"password": "Saved. Sign in with it from now on.", "removed": "The password is removed.",
+                    "passkey": "The passkey is added."}.get((query.get("done") or [""])[0], "")
+            body = self._security_page("")
+            if done:
+                body = body.replace("<h1>Signing in</h1>", f'<h1>Signing in</h1><p class="ok">{e(done)}</p>', 1)
+            return 200, body, {}
+        if path.startswith("/security/"):
+            return self._security(method, path, form)
         if path == "/setup/mail":
             return self._mail_setup(method, form)
         if path == "/setup/ai":
@@ -452,9 +622,16 @@ class Site:
         parts.append(f"""<h2>Settings</h2><div class="card">
             <div class="row"><span>Mailbox: <b>{e(src.get('user'))}</b></span><a href="/setup/mail">Change</a></div>
             <div class="row"><span>AI key: {e(ai)}</span><a href="/setup/ai">Change</a></div>
+            <div class="row"><span>Signing in: {e(self._sign_in_summary())}</span><a href="/security">Change</a></div>
             <div class="row"><span class="muted">Bank and medical data never goes to any app.</span></div>
             </div><form method="post" action="/logout-all">{{csrf}}<button class="danger">Sign out everywhere</button></form>""")
         return page("Home", "".join(parts))
+
+    def _sign_in_summary(self) -> str:
+        acc = self.home.access
+        n = len(acc.passkeys())
+        ways = (["password"] if acc.has_password() else []) + ([f"{n} passkey{'s' if n != 1 else ''}"] if n else [])
+        return ", ".join(ways + ["a link from the server"])
 
     def _add_app(self, form, host=""):
         h = self.home
@@ -624,11 +801,40 @@ def _snippet(token: str, base: str) -> str:
                                                  "headers": {"Authorization": f"Bearer {token}"}}}}, indent=2)
 
 
+_JSON = {"Content-Type": "application/json"}
+
+# The browser half of passkeys. Plain strings (not f-strings): the braces are JavaScript.
+_B64 = """const b=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+const u=a=>btoa(String.fromCharCode(...new Uint8Array(a))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');"""
+
+PASSKEY_SIGN_IN_JS = """<script>""" + _B64 + """
+document.getElementById('pk').onclick=async()=>{const m=document.getElementById('pkmsg');m.textContent='';
+try{const o=await(await fetch('/login/passkey/options')).json();
+const c=await navigator.credentials.get({publicKey:{challenge:b(o.challenge),rpId:o.rp,userVerification:'required',timeout:60000}});
+const f=document.getElementById('pkf').elements;f.cred.value=u(c.rawId);f.client.value=u(c.response.clientDataJSON);
+f.auth.value=u(c.response.authenticatorData);f.sig.value=u(c.response.signature);document.getElementById('pkf').submit();}
+catch(err){m.textContent=' No passkey was used.';}};
+</script>"""
+
+PASSKEY_ADD_JS = """<script>""" + _B64 + """
+document.getElementById('addpk').onclick=async()=>{const m=document.getElementById('pkmsg');m.textContent='';
+try{const o=await(await fetch('/security/passkey/options')).json();
+const c=await navigator.credentials.create({publicKey:{challenge:b(o.challenge),rp:{id:o.rp,name:'Hester'},
+user:{id:b(o.user),name:o.name,displayName:o.name},
+pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-8},{type:'public-key',alg:-257}],
+authenticatorSelection:{residentKey:'required',userVerification:'required'},
+excludeCredentials:o.exclude.map(i=>({type:'public-key',id:b(i)})),attestation:'none',timeout:120000}});
+const f=document.getElementById('pkf').elements;f.cred.value=u(c.rawId);f.client.value=u(c.response.clientDataJSON);
+f.att.value=u(c.response.attestationObject);document.getElementById('pkf').submit();}
+catch(err){m.textContent='No passkey was added ('+err.name+').';}};
+</script>"""
+
+
 # ------------------------------------------------------------------ HTTP
 
 
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; "
                                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     "X-Content-Type-Options": "nosniff",
     # same-origin, not no-referrer: with no-referrer browsers send "Origin: null" on

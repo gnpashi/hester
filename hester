@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Everyday commands for Hester on this server. Everything else is on her website.
 #   ./hester link            a one-time link to sign in to the website (15 minutes)
+#   ./hester reset-login     lost the password or a device? removes them and every session; gives a link
 #   ./hester open            how the website is reached now. To change it, one of:
 #     ./hester open local                     this server only (from your computer: ssh -L)
 #     ./hester open tailscale [ip]            your Tailscale address (private to your devices)
@@ -133,6 +134,7 @@ case "${1:-help}" in
   link)    run -T hester link --home /data --url "$URL"
            [ "${MODE:-local}" = local ] && ssh_hint "the link."
            true ;;
+  reset-login) run -T hester reset-login --home /data --url "$URL" ;;
   open)    shift; open_cmd "$@" ;;
   status)  echo "${MODE:-local}: $URL"; C ps ;;
   logs)    C logs -f --tail 100 ;;
@@ -145,5 +147,5 @@ case "${1:-help}" in
   start)   if [ -z "$MODE" ]; then default_open; else C up -d --remove-orphans; fi ;;
   restart) C restart ;;
   update)  git pull --ff-only && C build -q && C pull -q --ignore-buildable && C up -d --remove-orphans ;;
-  *)       sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)       sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

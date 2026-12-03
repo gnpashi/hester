@@ -3,7 +3,7 @@ name = "agent"
 version = "0.0.1"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"
-dependencies = ["pyyaml", "anthropic>=2,<3", "tzdata"]
+dependencies = ["pyyaml", "anthropic>=2,<3", "tzdata", "cryptography>=44"]
 
 [project.optional-dependencies]
 dev = ["pytest"]

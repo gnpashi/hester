@@ -46,7 +46,7 @@ def _ics_time(value: str) -> str:
 
 def ical(events: list[Record], tasks: list[Record], stamp: datetime) -> str:
     now = stamp.strftime("%Y%m%dT%H%M%SZ")
-    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//personal-api//export//EN"]
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//hester//export//EN"]
     for r in events:
         d = r.data
         lines += ["BEGIN:VEVENT", f"UID:{r.id}@personal-api", f"DTSTAMP:{now}",

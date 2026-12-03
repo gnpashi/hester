@@ -30,7 +30,7 @@ On a Linux server (a $6 VPS is enough), one command that asks nothing, so
 your agent can run it for you ("install Hester on this server"):
 
 ```
-curl -fsSL https://raw.githubusercontent.com/gnpashi/personal-api/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/gnpashi/hester-mcp/main/install.sh | bash
 ```
 
 It installs Docker if needed, starts Hester in one locked-down container,

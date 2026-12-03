@@ -51,7 +51,7 @@ from .records import RecordError, Records, client_origin
 from .router import ALLOW, ASK, Action, Policy, decide
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
-SERVER_INFO = {"name": "personal-api", "version": "0.1"}
+SERVER_INFO = {"name": "hester", "version": "0.1"}
 CLIENTS_FILE = "clients.json"
 MAIL = "mail"
 MAX_CALLS_PER_MINUTE = 60
@@ -518,7 +518,7 @@ MAX_BODY = 100_000
 
 def make_handler(gate: Gate, clients: Clients, allowed_origins: tuple[str, ...] = ()):
     class Handler(BaseHTTPRequestHandler):
-        server_version = "personal-api"
+        server_version = "hester"
 
         def log_message(self, *a):  # requests go to the flow log, not stderr
             pass

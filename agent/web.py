@@ -187,8 +187,19 @@ class Site:
     def __init__(self, home: Home) -> None:
         self.home = home
         self.host = ""  # the Host the owner reached the site by (for the MCP URL shown)
+        self.https = False
+        # The address `./hester open` chose (https://hester.example.com), if any: it
+        # decides the MCP URL shown and that the cookie is Secure.
+        self.public_url = os.environ.get("HESTER_URL", "").strip().rstrip("/")
 
     # ---------------------------------------------------------- auth
+
+    def base(self) -> str:
+        """Where apps reach this site: the chosen public address, else what the browser used."""
+        if self.public_url:
+            return self.public_url
+        ok = re.fullmatch(r"[A-Za-z0-9.\-\[\]:]{1,100}", self.host or "")
+        return f"{'https' if self.https else 'http'}://{self.host}" if ok else ""
 
     def csrf(self, token: str) -> str:
         return hmac.new(token.encode(), b"csrf", hashlib.sha256).hexdigest()
@@ -197,9 +208,10 @@ class Site:
         return f'<input type="hidden" name="csrf" value="{self.csrf(token)}">'
 
     def respond(self, method: str, path: str, query: dict, form: dict, cookie: str | None,
-                same_origin: bool, host: str = "") -> tuple[int, str, dict]:
+                same_origin: bool, host: str = "", https: bool = False) -> tuple[int, str, dict]:
         """(status, html, extra headers). The handler is a thin layer over this, so tests call it directly."""
         now = self.home.now()
+        self.host, self.https = host, https or self.public_url.startswith("https://")
         if path == "/login":
             return self._login(method, query, form, now)
         if not self.home.access.session_ok(cookie, now):
@@ -215,7 +227,6 @@ class Site:
                 return 403, page("Refused", "<h1>Refused</h1><p>That form didn't come from this site.</p>",
                                  nav=False), {}
         try:
-            self.host = host
             status, body, extra = self._route(method, path, query, form, cookie)
         except _Show as s:
             status, body, extra = 200, s.html, {}
@@ -236,7 +247,8 @@ class Site:
                 <p>It was already used, or it is older than 15 minutes. On the server, get a new one:</p>
                 <pre>./hester link</pre><p class="muted">If you never opened it, someone else did: get a new
                 link, sign in, and press "Sign out everywhere" on the home page.</p></div>""", nav=False), {}
-        cookie = (f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={30 * 86400}")
+        cookie = (f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={30 * 86400}"
+                  + ("; Secure" if self.https else ""))
         return 303, "", {"Location": "/", "Set-Cookie": cookie}
 
     # ---------------------------------------------------------- routes
@@ -258,7 +270,7 @@ class Site:
         if path == "/" and method == "GET":
             return 200, self._home(), {}
         if path == "/apps" and method == "POST":
-            return self._add_app(form, self.host)
+            return self._add_app(form, self.base())
         m = re.fullmatch(r"/apps/([a-z][a-z0-9_-]{0,30})(/remove)?", path)
         if m and m[1] in h.clients.names():
             if m[2] and method == "POST":
@@ -602,14 +614,13 @@ def _from_text(o: dict) -> str:
     return who + ("" if o.get("sender_verified", True) else " (not verified)")
 
 
-def _mcp_url(host: str) -> str:
-    ok = re.fullmatch(r"[A-Za-z0-9.\-\[\]:]{1,100}", host or "")
-    return f"http://{host if ok else '<this site address>'}/mcp"
+def _mcp_url(base: str) -> str:
+    return f"{base or 'http://<this site address>'}/mcp"
 
 
-def _snippet(token: str, host: str) -> str:
+def _snippet(token: str, base: str) -> str:
     import json
-    return json.dumps({"mcpServers": {"hester": {"type": "http", "url": _mcp_url(host),
+    return json.dumps({"mcpServers": {"hester": {"type": "http", "url": _mcp_url(base),
                                                  "headers": {"Authorization": f"Bearer {token}"}}}}, indent=2)
 
 
@@ -663,6 +674,11 @@ def make_server_handler(home: Home, allowed_origins: tuple[str, ...] = ()):
                 return True  # SameSite=Strict already keeps the cookie off other sites' forms
             return urlparse(origin).netloc == host
 
+        def _https(self) -> bool:
+            # Set by the proxy in front (Caddy, cloudflared). Sent directly it can only
+            # mark the cookie Secure or change the URL shown, so it needs no trust.
+            return self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+
         def _site(self, method: str) -> None:
             url = urlparse(self.path)
             form: dict = {}
@@ -675,7 +691,8 @@ def make_server_handler(home: Home, allowed_origins: tuple[str, ...] = ()):
                     return self._send(413, "too large", {})
                 form = {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
             status, body, extra = site.respond(method, url.path, parse_qs(url.query), form, self._cookie(),
-                                               self._same_origin(), self.headers.get("Host", ""))
+                                               self._same_origin(), self.headers.get("Host", ""),
+                                               self._https())
             self._send(status, body, extra)
 
         def do_GET(self):

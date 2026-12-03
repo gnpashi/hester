@@ -39,13 +39,44 @@ and prints a **one-time link** to her website. Open it within 15 minutes.
 - With [Tailscale](https://tailscale.com) on the server, the site is at its
   Tailscale address, so you can open it from your phone or laptop.
 - Without it, the site is on the server only. From your computer:
-  `ssh -L 8765:127.0.0.1:8765 <server>`, then open the link.
-- Never on a public address: there is no HTTPS yet.
+  `ssh -L 8765:127.0.0.1:8765 <server>`, then open the link. Or open it
+  another way (below).
 
 If your agent ran the install, the link went to it first, and it can pass
 it to you. A link works once: when you sign in with it, nobody else can. If it
 says it was already used and you didn't use it, get a new one
 (`./hester link` on the server), sign in, and press "Sign out everywhere".
+
+## Opening the website
+
+You choose how the site (and `/mcp`, for your apps) is reached, and can change
+it any time. On the server:
+
+| | Command | What you get |
+|---|---|---|
+| This server only | `./hester open local` | Nothing open. From your computer: `ssh -L 8765:127.0.0.1:8765 <server>`. |
+| Tailscale | `./hester open tailscale` | `http://100.x.y.z:8765`, only from your own devices. Nothing public. |
+| Cloudflare Tunnel | `./hester open cloudflare - hester.yourdomain.com` | `https://hester.yourdomain.com`, with no open ports on the server. |
+| Her own HTTPS | `./hester open https hester.yourdomain.com` | HTTPS from Caddy and Let's Encrypt. Needs ports 80 and 443 open. |
+| HTTPS, no domain | `./hester open https auto` | The same, at `<your-ip>.sslip.io`. |
+
+**Cloudflare Tunnel**, step by step: in the Cloudflare dashboard, Zero Trust >
+Networks > Tunnels > Create a tunnel (Cloudflared). Copy its token (the long
+text after `--token`). Add a public hostname (e.g. `hester.yourdomain.com`)
+with the service `http://hester:8765`. Then run the command above and paste
+the token when asked (it's kept only in `.cloudflare.env`, readable only by
+you). Cloudflare sees the traffic decrypted; if that matters to you, use
+Tailscale or her own HTTPS.
+
+With Cloudflare or HTTPS, anyone can reach the sign-in page. Signing in
+still needs a one-time link from the server (`./hester link`), and `/mcp`
+still needs an app's token. To add a second lock in front of everything,
+put a [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/)
+policy on the site's address, with a bypass for `/mcp` so your apps still get in.
+
+`./hester open` with nothing after it shows how it's open now. To install
+straight into one of these, run the installer with
+`HESTER_OPEN="https auto"` (or any of the above) in front.
 
 ## On the website
 
@@ -73,7 +104,7 @@ The site shows this when you add an app. For an MCP client that takes a
 config file (Claude Desktop, Claude Code, Hermes...):
 
 ```json
-{"mcpServers": {"hester": {"type": "http", "url": "http://100.x.y.z:8765/mcp",
+{"mcpServers": {"hester": {"type": "http", "url": "https://hester.yourdomain.com/mcp",
   "headers": {"Authorization": "Bearer pa_..."}}}}
 ```
 
@@ -100,7 +131,7 @@ counted in `withheld`.
 | Command | What it does |
 |---|---|
 | `./hester link` | A one-time link to sign in to the website. |
-| `./hester address [ip]` | Where the site listens: show it, or move it (a private address only). |
+| `./hester open ...` | How the site is reached (see [Opening the website](#opening-the-website)). |
 | `./hester status` / `logs` | Is it running? What is it doing? |
 | `./hester log` | What apps asked for, what they got, what was held back. |
 | `./hester export` | Everything in your store, in one zip, here. |
@@ -123,8 +154,9 @@ updating never touches it.
 - **Fields, not text.** Mail goes out as fields. The only way an app learns
   more is `mail_read`: a separate model with no tools reads that one email
   and answers, and the answer is marked untrusted.
-- **Your website only.** Signing in needs a one-time link from the server.
-  Sessions are cookies the browser keeps from other sites, every form
+- **Your website only.** Signing in needs a one-time link from the server,
+  even when the site is public. Sessions are cookies the browser keeps from
+  other sites (and sends only over HTTPS when the site has it), every form
   carries a token, and other sites can't call `/mcp` from your browser.
   Each app has its own token, kept only as a hash.
 

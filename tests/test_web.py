@@ -199,3 +199,35 @@ def test_one_server_for_the_site_and_mcp(home):
             assert len(json.loads(r.read())["result"]["tools"]) == 5
     finally:
         httpd.shutdown()
+
+
+def test_behind_https_the_cookie_is_secure_and_apps_get_the_https_address(home, monkeypatch):
+    # Plain http (local, Tailscale): no Secure flag, the address the browser used.
+    code = login_link(home, "http://x").split("code=")[1]
+    _, _, extra = Site(home).respond("POST", "/login", {}, {"code": code}, None, True, "100.1.2.3:8765")
+    assert "Secure" not in extra["Set-Cookie"]
+    b = set_up(home)
+    _, body, _ = b.site.respond("POST", "/apps", {}, {"name": "hermes", "csrf": b.site.csrf(b.cookie)},
+                                b.cookie, True, "100.1.2.3:8765")
+    assert "http://100.1.2.3:8765/mcp" in body
+
+    # Behind a proxy that says https (Caddy, cloudflared): Secure, and https.
+    site = Site(home)
+    code = login_link(home, "http://x").split("code=")[1]
+    _, _, extra = site.respond("POST", "/login", {}, {"code": code}, None, True, "h.example.com", https=True)
+    assert "; Secure" in extra["Set-Cookie"]
+    cookie = extra["Set-Cookie"].split(";")[0].split("=", 1)[1]
+    _, body, _ = site.respond("POST", "/apps", {}, {"name": "claude", "csrf": site.csrf(cookie)},
+                              cookie, True, "h.example.com", https=True)
+    assert "https://h.example.com/mcp" in body
+
+    # The address ./hester open chose wins over a Host header someone made up.
+    monkeypatch.setenv("HESTER_URL", "https://hester.example.com")
+    site = Site(home)
+    code = login_link(home, "http://x").split("code=")[1]
+    _, _, extra = site.respond("POST", "/login", {}, {"code": code}, None, True, "evil.example")
+    assert "; Secure" in extra["Set-Cookie"]
+    cookie = extra["Set-Cookie"].split(";")[0].split("=", 1)[1]
+    _, body, _ = site.respond("POST", "/apps", {}, {"name": "openclaw", "csrf": site.csrf(cookie)},
+                              cookie, True, "evil.example")
+    assert "https://hester.example.com/mcp" in body and "evil.example" not in body

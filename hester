@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Everyday commands for Hester on this server. Everything else is on her website.
 #   ./hester link            a one-time link to sign in to the website (15 minutes)
-#   ./hester address [ip]    where the website listens: show it, or move it (e.g. your Tailscale address)
+#   ./hester open            how the website is reached now. To change it, one of:
+#     ./hester open local                     this server only (from your computer: ssh -L)
+#     ./hester open tailscale [ip]            your Tailscale address (private to your devices)
+#     ./hester open cloudflare <token> <host> a Cloudflare Tunnel: https://<host>, no open ports
+#     ./hester open https <domain>|auto       her own HTTPS on ports 80/443 (auto: <ip>.sslip.io)
 #   ./hester status          is it running?
 #   ./hester logs            what it's doing (Ctrl+C to leave)
 #   ./hester log             what apps asked for, what they got, and what was held back
@@ -12,10 +16,37 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 DOCKER=(docker); docker info >/dev/null 2>&1 || DOCKER=(sudo docker)
-[ -s .address ] && export HESTER_BIND="$(cat .address)"
-ADDR="${HESTER_BIND:-127.0.0.1}"
-C() { "${DOCKER[@]}" compose -f docker-compose.single.yml "$@"; }
-run() { C run --rm "$@"; }
+
+# How the site is reached lives in small files next to this script:
+#   .open             local | tailscale | cloudflare | https
+#   .address          where the container listens (127.0.0.1 unless tailscale)
+#   .url              the address you open
+#   .cloudflare.env   the tunnel's token (cloudflare only, readable only by you)
+read_state() {
+  MODE="$(cat .open 2>/dev/null || true)"
+  HESTER_BIND="$(cat .address 2>/dev/null || echo 127.0.0.1)"
+  if [ -z "$MODE" ] && [ -s .address ]; then  # installed before ./hester open
+    case "$HESTER_BIND" in 127.*) MODE=local ;; *) MODE=tailscale ;; esac
+  fi
+  URL="$(cat .url 2>/dev/null || echo "http://$HESTER_BIND:8765")"
+  HESTER_URL=""; HESTER_DOMAIN=""
+  case "$MODE" in
+    cloudflare|https) HESTER_URL="$URL"; HESTER_DOMAIN="${URL#https://}" ;;
+  esac
+  export HESTER_BIND HESTER_URL HESTER_DOMAIN
+}
+read_state
+
+files() {
+  local f=(-f docker-compose.single.yml)
+  case "$MODE" in
+    cloudflare) f+=(-f docker-compose.cloudflare.yml) ;;
+    https)      f+=(-f docker-compose.https.yml) ;;
+  esac
+  echo "${f[@]}"
+}
+C() { "${DOCKER[@]}" compose $(files) "$@"; }
+run() { C run --rm --no-deps "$@"; }
 
 private() {
   case "$1" in
@@ -23,25 +54,96 @@ private() {
     *) return 1 ;;
   esac
 }
+hostname_ok() { [[ "$1" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]]; }
+ssh_hint() { echo "(This server only. From your computer: ssh -L 8765:127.0.0.1:8765 <this server>, then open $1)"; }
+
+# Write the state, then start or move the containers. --remove-orphans takes
+# away a tunnel or Caddy that the new mode doesn't have.
+set_open() {  # mode bind url
+  echo "$1" > .open; echo "$2" > .address; echo "$3" > .url
+  [ "$1" = cloudflare ] || rm -f .cloudflare.env
+  read_state
+  C up -d --remove-orphans
+  echo "Hester is at $URL"
+  case "$MODE" in
+    local) ssh_hint "$URL" ;;
+    cloudflare|https) echo "Anyone can reach the sign-in page now; signing in still needs a link from ./hester link." ;;
+  esac
+}
+
+default_open() {  # a fresh install: Tailscale if this server has it, else this server only
+  local ip=""
+  command -v tailscale >/dev/null 2>&1 && ip="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
+  if [ -n "$ip" ]; then set_open tailscale "$ip" "http://$ip:8765"; else set_open local 127.0.0.1 http://127.0.0.1:8765; fi
+}
+
+cloudflare_help() {
+  cat <<'EOF'
+In the Cloudflare dashboard: Zero Trust > Networks > Tunnels > Create a tunnel
+(Cloudflared). Copy its token (the long text after --token). Then add a public
+hostname, e.g. hester.yourdomain.com, with the service  http://hester:8765
+Then on this server:
+  ./hester open cloudflare - hester.yourdomain.com     (paste the token when asked)
+EOF
+}
+
+open_cmd() {
+  case "${1:-}" in
+    "")
+      echo "${MODE:-local}: $URL"
+      [ "${MODE:-local}" = local ] && ssh_hint "$URL"
+      true ;;
+    local)
+      set_open local 127.0.0.1 http://127.0.0.1:8765 ;;
+    tailscale)
+      local ip="${2:-}"
+      [ -n "$ip" ] || ip="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
+      [ -n "$ip" ] || { echo "No Tailscale address here. Install Tailscale (tailscale.com/download), run 'sudo tailscale up', and try again."; exit 1; }
+      private "$ip" || { echo "$ip is not a private address."; exit 1; }
+      set_open tailscale "$ip" "http://$ip:8765" ;;
+    cloudflare)
+      local token="${2:-}" host="${3:-}"
+      [ -n "$host" ] || { cloudflare_help; exit 1; }
+      # "-" (or nothing): ask for it, so it stays out of your shell history.
+      if [ -z "$token" ] || [ "$token" = - ]; then read -rsp "Tunnel token: " token; echo; fi
+      token="${token##* }"   # pasted the whole "cloudflared service install <token>" line? keep the token
+      [[ "$token" =~ ^[A-Za-z0-9_=+/.-]{40,}$ ]] || { echo "That doesn't look like a tunnel token."; cloudflare_help; exit 1; }
+      host="${host,,}"; host="${host#https://}"; host="${host%%/*}"
+      hostname_ok "$host" || { echo "$host is not a hostname like hester.example.com."; exit 1; }
+      (umask 077; echo "TUNNEL_TOKEN=$token" > .cloudflare.env)
+      set_open cloudflare 127.0.0.1 "https://$host" ;;
+    https)
+      local domain="${2:-}"
+      if [ "$domain" = auto ]; then
+        local ip; ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+        if [ -z "$ip" ] || private "$ip"; then
+          echo "No public address found on this server. Use a domain: ./hester open https hester.example.com"; exit 1
+        fi
+        domain="${ip//./-}.sslip.io"
+      fi
+      domain="${domain,,}"; domain="${domain#https://}"; domain="${domain%%/*}"
+      hostname_ok "$domain" || { echo "Usage: ./hester open https <domain>   (its DNS must point to this server), or: ./hester open https auto"; exit 1; }
+      echo "Caddy will get a certificate for $domain. Ports 80 and 443 must be open to this server."
+      set_open https 127.0.0.1 "https://$domain" ;;
+    *) echo "Usage: ./hester open [local | tailscale [ip] | cloudflare <token>|- <host> | https <domain>|auto]"; exit 1 ;;
+  esac
+}
 
 case "${1:-help}" in
-  link)    run -T hester link --home /data --url "http://$ADDR:8765"
-           [ "$ADDR" = 127.0.0.1 ] && echo "(This server only. From your computer: ssh -L 8765:127.0.0.1:8765 <this server>, then open the link.)"
+  link)    run -T hester link --home /data --url "$URL"
+           [ "${MODE:-local}" = local ] && ssh_hint "the link."
            true ;;
-  address) if [ -z "${2:-}" ]; then echo "http://$ADDR:8765"; exit 0; fi
-           private "$2" || { echo "$2 is not a private address. There is no HTTPS yet: use 127.0.0.1 or your Tailscale address."; exit 1; }
-           echo "$2" > .address; export HESTER_BIND="$2"; C up -d
-           echo "Now at http://$2:8765" ;;
-  status)  C ps ;;
-  logs)    C logs -f --tail 100 hester ;;
+  open)    shift; open_cmd "$@" ;;
+  status)  echo "${MODE:-local}: $URL"; C ps ;;
+  logs)    C logs -f --tail 100 ;;
   log)     shift; run hester log "$@" --config /data/config.yaml ;;
   export)  name="export-$(date +%Y%m%d-%H%M).zip"
            run -T hester export --out - --config /data/config.yaml > "$name"
            echo "Everything is in $name" ;;
   rules)   shift; run hester rules "$@" --config /data/config.yaml ;;
   stop)    C stop ;;
-  start)   C up -d ;;
+  start)   if [ -z "$MODE" ]; then default_open; else C up -d --remove-orphans; fi ;;
   restart) C restart ;;
-  update)  git pull --ff-only && C build -q && C up -d ;;
-  *)       sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' ;;
+  update)  git pull --ff-only && C build -q && C pull -q --ignore-buildable && C up -d --remove-orphans ;;
+  *)       sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

@@ -1,0 +1,4 @@
+{$HESTER_DOMAIN} {
+	encode gzip
+	reverse_proxy hester:8765
+}

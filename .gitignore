@@ -20,3 +20,7 @@ collections/
 .mcp
 .host-commands
 .address
+access.sqlite*
+.open
+.url
+.cloudflare.env

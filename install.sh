@@ -7,13 +7,14 @@
 # What it does, and nothing else:
 #   1. installs Docker and git if they're missing;
 #   2. downloads Hester to ~/hester (or updates it if it's already there);
-#   3. starts her in one locked-down container, listening on your Tailscale
-#      address if this server has one, otherwise on this server only;
+#   3. starts her in one locked-down container, reachable on your Tailscale
+#      address if this server has one, otherwise on this server only
+#      (change it any time: ./hester open, e.g. a Cloudflare Tunnel or HTTPS);
 #   4. prints a one-time link to her website. Open it and set up the rest there:
 #      the mailbox, the apps that may connect, and what each one may see.
 #
-# Running it again updates Hester and keeps everything.
-# HESTER_BIND=<private ip> picks the address yourself.
+# Running it again updates Hester and keeps everything, including how she's opened.
+# HESTER_OPEN="https auto" (or any ./hester open arguments) picks that instead.
 set -euo pipefail
 
 REPO="${HESTER_REPO:-https://github.com/gnpashi/personal-api.git}"
@@ -51,25 +52,14 @@ fi
 cd "$DIR"
 chmod +x hester
 
-# 3. Where the website listens: a private address only (no HTTPS yet).
-if [ -z "${HESTER_BIND:-}" ] && [ -s .address ]; then HESTER_BIND="$(cat .address)"; fi
-if [ -z "${HESTER_BIND:-}" ] && command -v tailscale >/dev/null 2>&1; then
-  HESTER_BIND="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
-fi
-HESTER_BIND="${HESTER_BIND:-127.0.0.1}"
-case "$HESTER_BIND" in
-  127.*|100.*|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) ;;
-  *) fail "$HESTER_BIND is not a private address. Use 127.0.0.1 or your Tailscale address." ;;
-esac
-echo "$HESTER_BIND" > .address
-export HESTER_BIND
-
+# 3. Start, reachable as before (or Tailscale / this server only on a fresh install)
 say "Building (a minute or two the first time)"
 "${DOCKER[@]}" compose -f docker-compose.single.yml build -q
-"${DOCKER[@]}" compose -f docker-compose.single.yml up -d
+if [ -n "${HESTER_OPEN:-}" ]; then ./hester open $HESTER_OPEN; else ./hester start; fi
 
 # 4. The link
 say "Hester is running"
 ./hester link
-echo "  On this server:  cd $DIR && ./hester      (link, status, logs, update...)"
+echo "  On this server:  cd $DIR && ./hester      (link, open, status, logs, update...)"
+echo "  Open it another way: ./hester open tailscale | cloudflare | https  (see README)"
 echo

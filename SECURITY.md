@@ -23,7 +23,8 @@ The promises are in [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md); breaking
 any of them is a vulnerability:
 
 1. An app gets only what a rule allows for that app, that collection and that
-   item's label. Deny rules can't be overridden.
+   item's label. No allow rule overrides a deny rule; a deny rule's own
+   `except` list lets through only the app and categories it names.
 2. Labels can't be laundered: a record made from an email, or an answer about
    one, is routed as that email.
 3. No app can change rules, categories or permissions, or act as the owner.

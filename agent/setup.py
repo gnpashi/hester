@@ -97,7 +97,7 @@ def init_folder(folder: str | Path, email: str, provider: str = "gmail", host: s
         made.append("config.yaml")
     if not (dest / "rules").exists():
         # The starter rules: apps get nothing until the owner allows it on the
-        # website; bank, medical and unsorted mail never go to an app.
+        # website; bank, medical and unsorted mail go to no app.
         shutil.copytree(STARTER_RULES, dest / "rules", ignore=shutil.ignore_patterns("auto.yaml"))
         made.append("rules/")
     if not (dest / "categories.yaml").exists():

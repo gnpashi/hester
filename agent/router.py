@@ -4,9 +4,11 @@ This is the security-critical code. It is deterministic, has no external
 dependencies and never calls a model. Evaluation, per destination:
 
   0. Data with no origin (a constant the plan wrote) -> allow.
-  1. Any matching `deny` rule -> deny. Deny always wins. The only way past a
-     deny rule is its own `unless` clause: a reply to the sender of the one
-     email the data came from. Allow rules cannot override a deny.
+  1. Any matching `deny` rule -> deny. Deny always wins. The only ways past a
+     deny rule are written in the rule itself: its `unless` clause (a reply
+     to the sender of the one email the data came from) and its `except`
+     list (named apps the owner let have some of its categories, for share
+     and app_write). Allow rules cannot override a deny.
   2. Keep only `allow` rules that match this action AND this destination and
      whose conditions hold. If every category on the data is covered by one
      of them -> allow.
@@ -66,7 +68,8 @@ MAILBOX_ACTIONS = frozenset({"label", "archive", "mark_read", "trash"})
 _REQUIRED_DEST = frozenset({"to", "app", "host", "client"})
 KNOWN_ACTIONS = frozenset(DESTINATION_FIELD)
 
-_RULE_KEYS = {"id", "allow", "deny", "require", "unless", "created"}
+_RULE_KEYS = {"id", "allow", "deny", "require", "unless", "except", "created"}
+_EXCEPT_KEYS = {"client", "categories"}
 _UNLESS_KEYS = {"to", "data_from", "require"}
 _BODY_KEYS = {"action", "to", "app", "host", "tag", "client", "collection", "categories", "data_from"}
 _REQUIRE_KEYS = {"sender_verified"}
@@ -106,6 +109,9 @@ class Rule:
     data_from: str | None = None  # ORIGIN = all data from a single source
     require_sender_verified: bool = False
     unless: Unless | None = None  # deny rules only
+    # deny rules for apps only: (client, categories) pairs this rule lets
+    # through to that one app. The owner turns them on per app on the website.
+    exceptions: tuple[tuple[str, frozenset[str]], ...] = ()
     created: str | None = None
 
 
@@ -182,6 +188,8 @@ def _decide_one(policy: Policy, kind: str, target: str, label: Label) -> Decisio
         if rule.categories is None or rule.categories & cats:
             if rule.unless and _unless_holds(rule.unless, kind, target, label):
                 continue  # the rule's own exception; allow rules must still cover it
+            if rule.exceptions and _excepted(rule, kind, target, cats):
+                continue  # the owner let this app have these categories; allow rules must still cover it
             return Decision(DENY, (rule.id,), f"denied by rule {rule.id}", target)
 
     if kind == "save":
@@ -240,6 +248,15 @@ def _unless_holds(unless: Unless, kind: str, target: str, label: Label) -> bool:
     if not all(o.sender == target for o in label.origins):
         return False
     return label.all_senders_verified or not unless.require_sender_verified
+
+
+def _excepted(rule: Rule, kind: str, target: str, cats: frozenset[str]) -> bool:
+    """Every category this deny rule caught is one the owner let this app have."""
+    if kind not in ("share", "app_write") or rule.categories is None:
+        return False
+    client = target.partition("/")[0]
+    caught = rule.categories & cats
+    return any(c == client and caught <= allowed for c, allowed in rule.exceptions)
 
 
 def _conditions_hold(rule: Rule, label: Label) -> bool:
@@ -401,6 +418,29 @@ def parse_rule(raw: object) -> Rule:
             raise fail("unless.require supports only sender_verified: true/false")
         unless = Unless(require_sender_verified=req["sender_verified"])
 
+    exceptions: list[tuple[str, frozenset[str]]] = []
+    if "except" in raw:
+        if effect != DENY:
+            raise fail("'except' only applies to deny rules")
+        if not actions_set <= {"share", "app_write"} or categories is None:
+            raise fail("'except' needs a deny rule for share or app_write that names its categories")
+        items = raw["except"] or []
+        if not isinstance(items, list):
+            raise fail("'except' must be a list of {client, categories}")
+        for item in items:
+            if not isinstance(item, dict) or set(item) != _EXCEPT_KEYS:
+                raise fail("each 'except' entry needs exactly 'client' and 'categories'")
+            client = item["client"]
+            if not isinstance(client, str) or not client.strip() or "/" in client:
+                raise fail(f"'except' client must be one app name, got {client!r}")
+            client = client.strip().lower()
+            cats = frozenset(c.strip().lower() for c in _parse_str_list(item["categories"], "categories", fail))
+            if not cats or not cats <= categories:
+                raise fail(f"'except' for {client} may only name this rule's categories {sorted(categories)}")
+            if any(c == client for c, _ in exceptions):
+                raise fail(f"'except' names {client} twice")
+            exceptions.append((client, cats))
+
     created = raw.get("created")
     if created is not None:
         created = str(created)
@@ -413,6 +453,7 @@ def parse_rule(raw: object) -> Rule:
         data_from=data_from,
         require_sender_verified=require_verified,
         unless=unless,
+        exceptions=tuple(sorted(exceptions, key=lambda x: x[0])),
         created=created,
         collection=collection,
         **dests,
@@ -441,6 +482,8 @@ def rule_to_dict(rule: Rule) -> dict:
             "data_from": ORIGIN,
             "require": {"sender_verified": rule.unless.require_sender_verified},
         }
+    if rule.exceptions:
+        out["except"] = [{"client": c, "categories": sorted(cats)} for c, cats in rule.exceptions]
     if rule.created:
         out["created"] = rule.created
     return out

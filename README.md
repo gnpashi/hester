@@ -131,7 +131,9 @@ straight into one of these, run the installer with
    events, receipts, notes, health, tasks): **No**, **Read**, or **Read and
    write** (save new records, change or delete the ones it can see). Mail:
    none, all, or only some kinds (work, personal, shopping...), always read
-   only. Bank and medical never go to any app. The calendar: on or off.
+   only. The calendar: on or off. Bank and medical go to no app unless you
+   turn them on for that one app (each separately, off by default, with a
+   warning: if that app is ever tricked, this data can leak).
    **Drafts**: whether the app may leave emails in your Drafts folder.
    Nothing is ever sent: you read a draft in your mail app and send it, or
    delete it.

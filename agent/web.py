@@ -787,7 +787,7 @@ class Site:
             <div class="card"><b>Who sees what.</b> Your own events go to apps you allow, with their notes.
             An invitation from someone else goes only if you put its organizer in a mail category, and never
             with its text: anyone can send you an invitation, and its text could carry instructions.
-            Bank and medical never go.</div>
+            Bank and medical don't go, unless you let one app have them on its page.</div>
             <h2>{'Connected' if on else 'Connect it'}</h2>
             <form method="post" action="/setup/calendar" class="card">{{csrf}}
             <p class="muted" style="margin-top:0"><b>Google Calendar:</b> on a computer, open Google Calendar,
@@ -872,7 +872,7 @@ class Site:
              "Hermes, Claude or any app that speaks MCP. It gets its own key and sees nothing until you allow it.",
              f"/apps/{first}" if first and not used else "#add", "Connect"),
             (sorted_any, "Sort your senders",
-             "Mail goes to apps only from senders you put in a category. Bank and medical never go.",
+             "Mail goes to apps only from senders you put in a category. Bank and medical are held back.",
              "/categories", "Sort"),
         ]
 
@@ -913,9 +913,10 @@ class Site:
         return self.home.clients.used()
 
     def _home(self) -> str:
-        from .app_rules import permissions
+        from .app_rules import permissions, sensitive
         h = self.home
         perms = permissions(h.rules_dir())
+        exempt = sensitive(h.rules_dir()) or {}
         apps = h.clients.names()
         used = self._used()
         steps = self._steps(perms, used)
@@ -971,7 +972,7 @@ class Site:
         app_rows = "".join(
             f"""<div class="item"><div><a class="name" href="/apps/{e(n)}">{e(n)}</a>
             {'' if n in used else '<span class="chip" style="margin-left:6px">not connected yet</span>'}
-            <div class="chips">{_chips(perms.get(n))}</div></div>
+            <div class="chips">{_chips(perms.get(n), exempt.get(n))}</div></div>
             <a href="/apps/{e(n)}">Change</a></div>""" for n in apps) or \
             '<div class="item muted">No apps yet. Give each app its own name, like hermes or claude.</div>'
         parts.append(f"""<h2 id="add">Apps</h2><div class="card list">{app_rows}
@@ -980,8 +981,8 @@ class Site:
             <input type="text" id="newapp" name="name" placeholder="A name for the app, e.g. hermes" style="flex:1 1 220px;width:auto" required>
             <button>Connect an app</button></form></div>""")
         parts.append(f"""<div class="vault">{ICONS['shield']}<div><b>Always held back</b><p>Bank and medical mail
-            never goes to any app, and neither does mail from a sender you haven't put in a category. Apps never
-            see the text of an email.</p></div></div>""")
+            goes to no app unless you turn it on for that one app, and mail from a sender you haven't put in a
+            category goes to none. Apps never see the text of an email.</p></div></div>""")
         return page("Home", "".join(parts))
 
     def _unsorted_count(self) -> int:
@@ -1051,8 +1052,8 @@ class Site:
         if msg:
             parts.append(f'<p class="warn">{e(msg)}</p>')
         parts.append("""<p class="muted">Who sent a message decides its category, never what the message says.
-            Apps get mail only from categories you allowed them, never bank or medical, and never from a
-            sender in no category.</p>""")
+            Apps get mail only from categories you allowed them, never from a sender in no category, and
+            bank or medical only if you turned it on for that one app (on the app's page).</p>""")
 
         # senders waiting to be sorted
         try:
@@ -1093,7 +1094,7 @@ class Site:
                 <input type="hidden" name="value" value="{e(v)}"><code>{e(v)}</code>
                 <button class="plain" title="Take it out" aria-label="Take {e(v)} out of {e(c)}">×</button></form> """
                 for v, _ in entries) or '<span class="muted">nobody yet</span>'
-            note = ' <span class="muted" style="font-weight:400">· never to any app</span>' if c in PROTECTED else ""
+            note = ' <span class="muted" style="font-weight:400">· held back from apps</span>' if c in PROTECTED else ""
             remove = "" if c in PROTECTED else f"""<form class="inline" method="post" action="/categories">{{csrf}}
                 <input type="hidden" name="do" value="remove"><input type="hidden" name="category" value="{e(c)}">
                 <button class="plain">Remove the category</button></form>"""
@@ -1148,7 +1149,7 @@ class Site:
             {COPY_JS}"""), {}
 
     def _app(self, name, method, form, query):
-        from .app_rules import empty, permissions, set_permissions
+        from .app_rules import SENSITIVE, empty, permissions, sensitive, set_permissions, set_sensitive
         h = self.home
         recs = h.records()
         try:
@@ -1158,13 +1159,15 @@ class Site:
         if method == "POST":
             cols = [c.name for c in collections if form.get(f"c_{c.name}") in ("read", "write")]
             write = [c.name for c in collections if form.get(f"c_{c.name}") == "write"]
+            opted = [c for c in SENSITIVE if form.get(f"s_{c}") == "1"] if sensitive(h.rules_dir()) is not None else []
             mail_mode = form.get("mail", "none")
             mail = None if mail_mode == "none" else [] if mail_mode == "all" else [
-                c for c in h.categories() if form.get(f"m_{c}")]
+                c for c in h.categories() if c not in SENSITIVE and form.get(f"m_{c}")] + opted
             if mail_mode == "some" and not mail:
                 mail = None
             calendar, drafts = form.get("calendar") == "yes", form.get("drafts") == "1"
             set_permissions(h.rules_dir(), name, cols, mail, h.now().date().isoformat(), write, calendar, drafts)
+            set_sensitive(h.rules_dir(), name, opted)
             for c in (cols + [f"write:{w}" for w in write] + ([MAIL] if mail is not None else [])
                       + ([CALENDAR] if calendar else []) + ([f"write:{DRAFTS}"] if drafts else [])):
                 h.access.clear_request(name, c)
@@ -1186,21 +1189,39 @@ class Site:
             <div class="seg">{choice(c)}</div></fieldset>"""
             for c in collections)
         mode = "none" if p["mail"] is None else "all" if p["mail"] == [] else "some"
+        exempt = sensitive(h.rules_dir())  # None: no bank-and-medical rule
+        mine = (exempt or {}).get(name, [])
+        held = [c for c in SENSITIVE if exempt is not None and c not in mine]
+        not_held = "".join(f", not {c}" for c in held)
         cats = "".join(
             f"""<label class="check"><input type="checkbox" name="m_{e(c)}" value="1"
             {'checked' if p['mail'] and c in p['mail'] else ''}> {e(c)}</label>"""
-            for c in h.categories() if c not in ("bank", "medical"))
+            for c in h.categories() if c not in SENSITIVE)
         radios = "".join(
             f"""<label class="check"><input type="radio" name="mail" value="{v}" {'checked' if mode == v else ''}> {t}</label>"""
-            for v, t in (("none", "No mail"), ("all", "All sorted mail (not bank, not medical, not unsorted senders)"),
+            for v, t in (("none", "No mail"), ("all", f"All sorted mail (not unsorted senders{not_held})"),
                          ("some", "Only these kinds:")))
+        sens_html = ""
+        if exempt is not None:
+            boxes_s = "".join(
+                f"""<label class="check"><input type="checkbox" name="s_{c}" value="1" {'checked' if c in mine else ''}>
+                <span><b>Let {e(name)} have {c} data.</b> {e(text)}</span></label>"""
+                for c, text in (("bank", "Mail from senders in your bank category, and anything saved from it."),
+                                ("medical", "Mail from senders in your medical category, and anything saved from it.")))
+            sens_html = f"""<h2>Bank and medical</h2>
+            <div class="card" style="border-color:var(--warn)"><b class="warn">Held back from every app unless you
+            turn it on here.</b> If {e(name)} is ever
+            tricked, for example by an email or a web page it reads somewhere else, what it has can leak.
+            Bank and medical are what does the most harm. Turn one on only for an app you trust, and only if
+            you need it. It counts for {e(name)} alone, and only together with what it may see above
+            (mail, records, calendar).</div>{boxes_s}"""
         cal_on = bool((h.cfg() or {}).get("calendar"))
         cal_html = "".join(
             f"""<label class="check"><input type="radio" name="calendar" value="{v}"
             {'checked' if p['calendar'] == (v == 'yes') else ''}> {t}</label>"""
             for v, t in (("no", "No calendar"),
                          ("yes", "Your events, and invitations from people you've put in a category "
-                                 "(their time and place, never their text; not bank, not medical)")))
+                                 f"(their time and place, never their text{not_held})")))
         if not cal_on:
             cal_html += ('<p class="muted" style="font-size:13px">The calendar is not connected yet: '
                          '<a href="/setup/calendar">connect it</a>.</p>')
@@ -1221,6 +1242,7 @@ class Site:
             your Drafts folder. <b>Nothing is sent:</b> you read it in your mail app and send it yourself, or
             delete it. Check who it's going to before you send.</span></label>
             <h2>Calendar</h2>{cal_html}
+            {sens_html}
             <p><button>Save</button></p></form>
             <form method="post" action="/apps/{e(name)}/remove">{{csrf}}
             <button class="danger">Remove {e(name)} (its token stops working)</button></form>"""
@@ -1323,7 +1345,7 @@ def _what(collection: str) -> str:
     return "for your mail" if collection == MAIL else f"for your {collection}"
 
 
-def _chips(p: dict | None) -> str:
+def _chips(p: dict | None, sensitive: list[str] | None = None) -> str:
     if not p or (not p["collections"] and p["mail"] is None and not p.get("calendar") and not p.get("drafts")):
         return '<span class="chip">sees nothing yet</span>'
     out = [f'<span class="chip w">{e(c)} · read and write</span>' if c in p.get("write", ())
@@ -1336,6 +1358,7 @@ def _chips(p: dict | None) -> str:
         out.append('<span class="chip">calendar · read</span>')
     if p.get("drafts"):
         out.append('<span class="chip w">mail · saves drafts</span>')
+    out += [f'<span class="chip w">{e(c)} · allowed</span>' for c in sensitive or ()]
     return "".join(out)
 
 

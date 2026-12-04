@@ -1,7 +1,9 @@
 # What never happens, even if you allow an app. Deny wins over every allow rule.
 rules:
-  # Apps connected over MCP (Hermes, Claude...) never get bank or medical data,
-  # not from the mail and not from records saved from it.
+  # Apps connected over MCP (Hermes, Claude...) get no bank or medical data,
+  # not from the mail and not from records saved from it. The one way past it:
+  # on an app's page you can let that one app have bank or medical (written
+  # here as an `except` entry for that app and category).
   - id: bank-and-medical-not-to-apps
     deny:
       action: share

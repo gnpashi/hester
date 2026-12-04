@@ -7,7 +7,13 @@ one for the calendar ("app-hermes-calendar") and one for saving drafts in
 the mailbox ("app-hermes-drafts": it never sends; the owner does).
 Writing always comes with reading: an app changes only what it can see. They are plain
 router rules, so every deny rule in the other files still wins over them
-(bank and medical never go to apps). The site writes only this file.
+(bank and medical go to no app).
+
+The one exception the owner can make on the website: let one app have bank
+or medical data. That is written into the deny rule itself (its `except`
+list, see router.py), never as an allow rule, so it names the app and the
+category and nothing wider. It is the only change the site makes outside
+this file.
 """
 
 from __future__ import annotations
@@ -18,6 +24,9 @@ import yaml
 
 from .mcp import CALENDAR, DRAFTS, MAIL
 from .router import parse_rule, rule_to_dict
+
+SENSITIVE_RULE = "bank-and-medical-not-to-apps"
+SENSITIVE = ("bank", "medical")
 
 APPS_FILE = "apps.yaml"
 HEADER = ("# What each app connected over MCP may see. Written by Hester's website:\n"
@@ -137,5 +146,34 @@ def allow_one(rules_dir, client: str, collection: str, created: str) -> None:
     set_permissions(rules_dir, client, cols, mail, created, write, cal, drafts)
 
 
+def sensitive(rules_dir) -> dict[str, list[str]] | None:
+    """client -> the sensitive categories the owner let it have. None: there
+    is no bank-and-medical rule (the owner removed it), so nothing to allow."""
+    from .rules_file import load_policy
+    rule = next((r for r in load_policy(rules_dir).rules if r.id == SENSITIVE_RULE), None)
+    if rule is None or rule.effect != "deny":
+        return None
+    return {c: sorted(cats) for c, cats in rule.exceptions}
+
+
+def set_sensitive(rules_dir, client: str, categories) -> None:
+    """Let `client` have these of bank and medical (empty: neither). Changes
+    only the bank-and-medical rule's own `except` list."""
+    from dataclasses import replace
+
+    from .rules_file import load_policy, replace_rule
+    rule = next((r for r in load_policy(rules_dir).rules if r.id == SENSITIVE_RULE), None)
+    if rule is None:
+        return
+    client = client.strip().lower()
+    cats = frozenset(c for c in categories if c in SENSITIVE) & (rule.categories or frozenset())
+    keep = tuple((c, x) for c, x in rule.exceptions if c != client)
+    new = keep + (((client, cats),) if cats else ())
+    new = tuple(sorted(new, key=lambda x: x[0]))
+    if new != rule.exceptions:
+        replace_rule(rules_dir, replace(rule, exceptions=new))
+
+
 def remove_app(rules_dir, client: str) -> None:
     set_permissions(rules_dir, client, [], None, "")
+    set_sensitive(rules_dir, client, ())

@@ -269,8 +269,13 @@ code,pre{font:13px ui-monospace,Consolas,monospace;background:var(--soft);border
 .row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .or{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:13px;margin:16px 0}
 .or:before,.or:after{content:"";flex:1;height:1px;background:var(--line)}
-@media (max-width:700px){.side{border-right:0;border-bottom:1px solid var(--line);padding:16px}
- .nav{flex-direction:row;flex-wrap:wrap}.side-foot{margin-top:0}.side button.plain{width:auto}.main{padding:28px 16px 56px}h1{font-size:28px}}
+@media (max-width:820px){.side{flex-basis:100%;flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px 12px;
+  border-right:0;border-bottom:1px solid var(--line);padding:12px 16px 8px}
+ .brand svg{width:30px;height:30px}.brand span{font-size:18px}
+ .side-foot{margin:0 0 0 auto}.side button.plain{width:auto;padding:6px 10px}
+ .nav{order:3;flex-basis:100%;flex-direction:row;flex-wrap:nowrap;overflow-x:auto;gap:4px;scrollbar-width:none}
+ .nav::-webkit-scrollbar{display:none}.nav a{padding:7px 10px;white-space:nowrap;flex:none;font-size:14px}
+ .main{padding:24px 16px 56px}h1{font-size:28px}}
 """
 
 # Hester's logo (assets/logo.svg), inline: no extra request, and it takes the page's colors.
@@ -581,7 +586,8 @@ class Site:
                     "passkey": "The passkey is added."}.get((query.get("done") or [""])[0], "")
             body = self._security_page("")
             if done:
-                body = body.replace("<h1>Signing in</h1>", f'<h1>Signing in</h1><p class="ok">{e(done)}</p>', 1)
+                back = ' <a href="/">Back to Home</a>' if done != "The password is removed." else ""
+                body = body.replace("<h1>Signing in</h1>", f'<h1>Signing in</h1><p class="ok">{e(done)}{back}</p>', 1)
             return 200, body, {}
         if path.startswith("/security/"):
             return self._security(method, path, form)
@@ -1036,8 +1042,10 @@ class Site:
             <label>Claude Code</label>{_copy_block("cc", f'claude mcp add --transport http --scope user hester {url} --header "Authorization: Bearer {token}"')}
             <label>An MCP config file</label>{_copy_block("json", _snippet(token, host))}</div>
             <div class="card" style="background:var(--accent-soft);border-color:var(--accent-soft)">
-            <b>{e(name)} sees nothing yet.</b> When it asks for something, the request shows on the home page with
-            an Allow button. Or choose now: <a href="/apps/{e(name)}">what {e(name)} may see</a>.</div>
+            <b>{e(name)} sees nothing yet.</b> When it asks for your contacts, notes or other records, the request
+            shows on the home page with an Allow button. Mail is different: it gets mail only from senders you've
+            put in a category, and only the categories you pick for it. Choose now:
+            <a href="/apps/{e(name)}">what {e(name)} may see</a>.</div>
             {COPY_JS}"""), {}
 
     def _app(self, name, method, form, query):

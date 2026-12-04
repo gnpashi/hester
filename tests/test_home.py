@@ -118,3 +118,15 @@ def test_home_reads_only_what_was_added_to_the_log(home, monkeypatch):  # noqa: 
     _, body, _ = b.get("/")
     assert offsets and offsets[0] > 0  # from where it stopped, not from the start
     assert "<b>2</b> calls" in body.split("<h2>Today</h2>")[1]
+
+
+def test_the_connect_page_says_mail_needs_sorted_senders(home):  # noqa: F811
+    b = set_up(home)
+    _, body, _ = b.post("/apps", {"name": "hermes"})
+    assert "only from senders you've\n" in body or "only from senders you" in body
+
+
+def test_after_a_password_there_is_a_way_back_home(home):  # noqa: F811
+    b = set_up(home)
+    _, body, _ = b.get("/security", {"done": ["password"]})
+    assert 'Saved. Sign in with it from now on. <a href="/">Back to Home</a>' in body

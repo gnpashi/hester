@@ -19,10 +19,11 @@ app may see. Text in an email can fool a model, but not that code.
 You don't talk to Hester. You set her up once on her website, and decide
 there what each app may see.
 
-> **Status: early.** One source so far: your mailbox, read over IMAP. Apps
-> read what you allow, and write only to the collections you open for
-> writing. Nothing an app does through Hester sends mail or touches your
-> mailbox. Not yet reviewed from outside. How it stays safe, and what it
+> **Status: early.** Two sources so far: your mailbox (IMAP) and your
+> calendar (read only, from its secret iCal address). Apps read what you
+> allow, and write only to the collections you open for writing. Nothing an
+> app does through Hester sends mail: the most it can do is leave a draft in
+> your Drafts folder, if you let it, for you to send or delete. Not yet reviewed from outside. How it stays safe, and what it
 > doesn't protect against: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 
 ## What you need
@@ -47,7 +48,8 @@ servers work too.
 Claude Code, Claude Desktop or Hermes.
 
 Optional: [Tailscale](https://tailscale.com) or a domain, to open the
-website from your phone or laptop (see [Opening the website](#opening-the-website)),
+website from your phone or laptop (see [Opening the website](#opening-the-website));
+your calendar's secret iCal address (Google, Outlook, iCloud, Fastmail);
 and an AI key (OpenRouter, Anthropic or OpenAI) for `mail_read`.
 
 ## Install
@@ -118,26 +120,34 @@ straight into one of these, run the installer with
 2. **An AI key** (optional). Only for `mail_read`, where an app asks one
    email a question and a separate model with no tools answers. OpenRouter,
    Anthropic or OpenAI. A cheap model is enough.
-3. **Apps.** Add one ("hermes"): you get its token once, and a ready-made
+3. **Your calendar** (optional; Settings > Calendar). Paste its **secret
+   address in iCal format** (Google Calendar: Settings > your calendar >
+   Integrate calendar). Hester only reads it. Your own events go to apps you
+   allow with their notes; an invitation from someone else goes only if its
+   organizer is in a category, and never with its text.
+4. **Apps.** Add one ("hermes"): you get its token once, and a ready-made
    MCP config to paste into the app. A new app sees **nothing**.
-4. **What each app may see and change.** For each collection (contacts,
+5. **What each app may see and change.** For each collection (contacts,
    events, receipts, notes, health, tasks): **No**, **Read**, or **Read and
    write** (save new records, change or delete the ones it can see). Mail:
    none, all, or only some kinds (work, personal, shopping...), always read
-   only. Bank and medical never go to any app.
-5. **Mail categories.** Who counts as bank, medical, work, shopping...
+   only. Bank and medical never go to any app. The calendar: on or off.
+   **Drafts**: whether the app may leave emails in your Drafts folder.
+   Nothing is ever sent: you read a draft in your mail app and send it, or
+   delete it.
+6. **Mail categories.** Who counts as bank, medical, work, shopping...
    Nothing is sorted at the start, and mail from a sender in no category
    goes to **no** app. The page lists who wrote to you in the last 30 days
    and isn't sorted yet; pick a category for each (the exact address, or the
    whole domain; gmail.com and the like always by address). Only you change
    this, here: apps have no way to.
-6. **Waiting for you.** When an app asks for records it may not see, or
+7. **Waiting for you.** When an app asks for records it may not see, or
    tries to write where it may not, it gets nothing, and the request shows
    up here with an **Allow** button. Mail works by category instead: an app
    gets mail only from senders you sorted, in the categories you gave it.
-7. **Activity.** Every call: which app, which tool, how much it got, how
+8. **Activity.** Every call: which app, which tool, how much it got, how
    much was held back.
-8. **Your data.** Browse it, and download everything: JSON, contacts as
+9. **Your data.** Browse it, and download everything: JSON, contacts as
    vCard, events and tasks as iCal.
 
 ## Connecting an app
@@ -162,6 +172,8 @@ What the app gets:
 | `get` | One record by its id. |
 | `mail_search` | Mail as fields: sender, verified or not, subject, date, categories. **Never the body.** |
 | `mail_read` | Ask one email (from a search) a question; a separate reader answers. |
+| `mail_draft` | Save an email (or a reply to one it found) in your Drafts folder. **Never sends.** |
+| `calendar` | Events between two dates: title, time, place; your own events with their notes, invitations with their organizer. |
 | `save` | A new record in a collection it may write to. |
 | `update` / `delete` | Change or delete a record it can see, in a collection it may write to. |
 
@@ -197,6 +209,9 @@ updating never touches it.
 - **Router.** Before an item goes to an app, plain code checks its label
   against your rules: this app, this collection, this kind of data. `deny`
   always wins. With no rule, the app gets nothing.
+- **Drafts, not sending.** No tool sends an email. An app you allow can
+  leave a draft; it waits in your Drafts folder until you send it, and says
+  which app wrote it.
 - **Fields, not text.** Mail goes out as fields. The only way an app learns
   more is `mail_read`: a separate model with no tools reads that one email
   and answers, and the answer is marked untrusted.
@@ -211,6 +226,9 @@ updating never touches it.
 
 - What an app does with what you allowed it. If you let an agent see your
   contacts, it has them.
+- A draft you send without reading. A tricked agent can put data it was
+  allowed to see into a draft to someone else. Check the recipient before
+  you send.
 - An answer from `mail_read` can carry what the email's sender wanted it to
   say. It is marked untrusted; an agent that ignores that can still be
   misled by it.
@@ -219,8 +237,9 @@ updating never touches it.
 
 ## Privacy
 
-Your mail stays in your mailbox: Hester reads it when an app asks, and keeps
-no copy. Your store, keys and settings stay on your server. The only thing
+Your mail stays in your mailbox and your calendar in your calendar: Hester
+reads them when an app asks, and keeps no copy (the calendar file is kept in
+memory for five minutes). Your store, keys and settings stay on your server. The only thing
 that leaves is what an app you allowed asks for, and, if you added an AI key,
 the one email `mail_read` asks about goes to that AI provider.
 
@@ -231,7 +250,7 @@ Python 3.11+:
 ```
 python -m venv .venv
 .venv\Scripts\activate          # Windows; on macOS/Linux: source .venv/bin/activate
-pip install "pyyaml>=6,<7" "anthropic>=2,<3" tzdata "cryptography>=44" pytest
+pip install "pyyaml>=6,<7" "anthropic>=2,<3" tzdata "cryptography>=44" "python-dateutil>=2.9,<3" pytest
 python -m pytest                # offline, no key needed
 python -m agent serve --home ./data      # the site and /mcp on 127.0.0.1:8765
 python -m agent link  --home ./data      # a sign-in link

@@ -113,7 +113,7 @@ def init_folder(folder: str | Path, email: str, provider: str = "gmail", host: s
 
 # Folders made before these rules existed lack them. Without the second, mail
 # from a sender in no category could reach an app allowed to read mail.
-APP_PROTECTIONS = ("bank-and-medical-not-to-apps", "unsorted-mail-not-to-apps")
+APP_PROTECTIONS = ("bank-and-medical-not-to-apps", "unsorted-mail-not-to-apps", "unsorted-calendar-not-to-apps")
 ADDED_RULES_FILE = "protect-apps.yaml"
 
 

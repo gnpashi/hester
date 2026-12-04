@@ -72,3 +72,33 @@ def mail_store(cfg: dict, headers_only: bool = False) -> MemoryStore:
     if src.get("type") == "eml":
         return MemoryStore(load_folder(base / src["path"], authserv_id=src["authserv_id"], categories=categories))
     raise SystemExit("config: source.type must be 'eml' or 'imap'")
+
+
+def owner_address(cfg: dict) -> str | None:
+    return (cfg.get("source") or {}).get("user")
+
+
+def save_draft(cfg: dict, msg) -> str:
+    """Put an EmailMessage in the owner's Drafts folder, from the owner's address."""
+    from email.policy import SMTP
+    if "From" not in msg and owner_address(cfg):
+        msg["From"] = owner_address(cfg)
+    src = cfg.get("source", {})
+    if src.get("type") == "imap":
+        from .connectors.imap import save_draft as imap_draft
+        return imap_draft(ImapConfig(**{k: v for k, v in src.items() if k != "type"}), msg.as_bytes(policy=SMTP))
+    folder = cfg["_base"] / "drafts"  # a folder of .eml files (tests, demo): drafts go next to it
+    folder.mkdir(exist_ok=True)
+    n = len(list(folder.glob("*.eml"))) + 1
+    (folder / f"draft-{n:04d}.eml").write_bytes(msg.as_bytes(policy=SMTP))
+    return "drafts"
+
+
+CALENDAR_ENV = "HESTER_CALENDAR_URL"
+
+
+def calendar_url(cfg: dict) -> str | None:
+    import os
+    if not cfg.get("calendar"):
+        return None
+    return os.environ.get((cfg["calendar"] or {}).get("url_env", CALENDAR_ENV)) or None

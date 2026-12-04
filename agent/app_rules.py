@@ -2,7 +2,9 @@
 
 One allow rule per app for the collections it may read ("app-hermes"), one
 for those it may also write to ("app-hermes-write": save, change, delete), and
-one for mail ("app-hermes-mail"), optionally only some categories of mail.
+one for mail ("app-hermes-mail"), optionally only some categories of mail,
+one for the calendar ("app-hermes-calendar") and one for saving drafts in
+the mailbox ("app-hermes-drafts": it never sends; the owner does).
 Writing always comes with reading: an app changes only what it can see. They are plain
 router rules, so every deny rule in the other files still wins over them
 (bank and medical never go to apps). The site writes only this file.
@@ -14,7 +16,7 @@ from pathlib import Path
 
 import yaml
 
-from .mcp import MAIL
+from .mcp import CALENDAR, DRAFTS, MAIL
 from .router import parse_rule, rule_to_dict
 
 APPS_FILE = "apps.yaml"
@@ -46,7 +48,8 @@ def _save(rules_dir, rules: list[dict]) -> None:
 
 
 def permissions(rules_dir) -> dict[str, dict]:
-    """client -> {"collections": [...], "write": [...], "mail": None | [] (all mail) | [categories]}"""
+    """client -> {"collections": [...], "write": [...], "mail": None | [] (all mail) | [categories],
+    "calendar": bool, "drafts": bool}"""
     out: dict[str, dict] = {}
     for raw in _load(rules_dir):
         rule = parse_rule(raw)
@@ -54,29 +57,43 @@ def permissions(rules_dir) -> dict[str, dict]:
             continue
         if rule.actions == frozenset({"app_write"}):
             for client in rule.client:
-                p = out.setdefault(client, {"collections": [], "write": [], "mail": None})
-                p["write"] += [c for c in rule.collection or () if c != MAIL and c not in p["write"]]
+                p = out.setdefault(client, empty())
+                p["write"] += [c for c in rule.collection or () if c not in SPECIAL and c not in p["write"]]
+                p["drafts"] = p["drafts"] or DRAFTS in (rule.collection or ())
             continue
         if rule.actions != frozenset({"share"}):
             continue
         for client in rule.client:
-            p = out.setdefault(client, {"collections": [], "write": [], "mail": None})
+            p = out.setdefault(client, empty())
             for c in rule.collection or ():
                 if c == MAIL:
                     p["mail"] = sorted(rule.categories) if rule.categories else []
+                elif c == CALENDAR:
+                    p["calendar"] = True
+                elif c == DRAFTS:
+                    continue
                 elif c not in p["collections"]:
                     p["collections"].append(c)
     return out
 
 
+SPECIAL = (MAIL, CALENDAR, DRAFTS)
+
+
+def empty() -> dict:
+    return {"collections": [], "write": [], "mail": None, "calendar": False, "drafts": False}
+
+
 def set_permissions(rules_dir, client: str, collections: list[str], mail: list[str] | None, created: str,
-                    write: list[str] = ()) -> None:
+                    write: list[str] = (), calendar: bool = False, drafts: bool = False) -> None:
     """Replace what `client` may see and write. mail: None = no mail, [] = all mail, [..] = those
-    categories. write: collections it may also save to, change and delete from (it may read them too)."""
-    ids = (f"app-{client}", f"app-{client}-write", f"app-{client}-mail")
+    categories. write: collections it may also save to, change and delete from (it may read them too).
+    calendar: it may read the calendar. drafts: it may save drafts in the mailbox."""
+    ids = (f"app-{client}", f"app-{client}-write", f"app-{client}-mail", f"app-{client}-calendar",
+           f"app-{client}-drafts")
     rules = [r for r in _load(rules_dir) if r.get("id") not in ids]
-    wcols = sorted({c for c in write if c != MAIL})
-    cols = sorted({c for c in collections if c != MAIL} | set(wcols))
+    wcols = sorted({c for c in write if c not in SPECIAL})
+    cols = sorted({c for c in collections if c not in SPECIAL} | set(wcols))
     if cols:
         rules.append({"id": f"app-{client}", "allow": {"action": "share", "client": [client], "collection": cols},
                       "created": created})
@@ -89,6 +106,14 @@ def set_permissions(rules_dir, client: str, collections: list[str], mail: list[s
         if mail:
             body["categories"] = sorted(set(mail))
         rules.append({"id": f"app-{client}-mail", "allow": body, "created": created})
+    if calendar:
+        rules.append({"id": f"app-{client}-calendar",
+                      "allow": {"action": "share", "client": [client], "collection": [CALENDAR]},
+                      "created": created})
+    if drafts:
+        rules.append({"id": f"app-{client}-drafts",
+                      "allow": {"action": "app_write", "client": [client], "collection": [DRAFTS]},
+                      "created": created})
     _save(rules_dir, rules)
 
 
@@ -97,14 +122,19 @@ WRITE = "write:"  # a request to write to a collection is noted as "write:<colle
 
 def allow_one(rules_dir, client: str, collection: str, created: str) -> None:
     """The "Allow" button on a request: add this collection (mail: all of it; write:x: writing to x)."""
-    p = permissions(rules_dir).get(client, {"collections": [], "write": [], "mail": None})
+    p = permissions(rules_dir).get(client, empty())
+    cols, mail, write, cal, drafts = p["collections"], p["mail"], p["write"], p["calendar"], p["drafts"]
     if collection == MAIL:
-        set_permissions(rules_dir, client, p["collections"], [], created, p["write"])
+        mail = []
+    elif collection == CALENDAR:
+        cal = True
+    elif collection == WRITE + DRAFTS:
+        drafts = True
     elif collection.startswith(WRITE):
-        set_permissions(rules_dir, client, p["collections"], p["mail"], created,
-                        p["write"] + [collection.removeprefix(WRITE)])
+        write = write + [collection.removeprefix(WRITE)]
     else:
-        set_permissions(rules_dir, client, p["collections"] + [collection], p["mail"], created, p["write"])
+        cols = cols + [collection]
+    set_permissions(rules_dir, client, cols, mail, created, write, cal, drafts)
 
 
 def remove_app(rules_dir, client: str) -> None:

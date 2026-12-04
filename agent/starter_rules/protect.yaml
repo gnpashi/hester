@@ -14,3 +14,11 @@ rules:
       action: share
       collection: [mail]
       categories: [uncategorized]
+
+  # The same for invitations: an event someone else organized reaches no app
+  # unless you put the organizer in a category. Your own events aren't held back.
+  - id: unsorted-calendar-not-to-apps
+    deny:
+      action: share
+      collection: [calendar]
+      categories: [uncategorized]

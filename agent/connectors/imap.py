@@ -1,8 +1,10 @@
 """Search one IMAP mailbox when an app asks, as labeled Items.
 
-Read-only: the mailbox is opened with EXAMINE and messages are fetched with
-BODY.PEEK[], so reading never marks anything as seen. Credentials come from
-an environment variable, never from a file in the repo.
+Reading is read-only: the mailbox is opened with EXAMINE and messages are
+fetched with BODY.PEEK[], so reading never marks anything as seen. The one
+write is save_draft: it adds a message to the Drafts folder (IMAP APPEND),
+which sends nothing. Credentials come from an environment variable, never
+from a file in the repo.
 """
 
 from __future__ import annotations
@@ -138,6 +140,30 @@ def search_items(cfg: ImapConfig, categories: CategoryMap, *, search: str | None
             if "\\Seen" in flags:
                 seen.add(item.id)
         return items, seen
+    finally:
+        try:
+            conn.logout()
+        except Exception:
+            pass
+
+
+def save_draft(cfg: ImapConfig, message: bytes, *, connect=imaplib.IMAP4_SSL) -> str:
+    """Add `message` to the mailbox's Drafts folder, marked as a draft. Nothing
+    is sent, and no other folder or message is touched. Returns the folder."""
+    import time as _time
+    password = os.environ.get(cfg.password_env)
+    if not password:
+        raise RuntimeError(f"set the {cfg.password_env} environment variable to the mailbox password")
+    conn = connect(cfg.host, cfg.port)
+    try:
+        conn.login(cfg.user, password)
+        name = find_special(conn, "\\Drafts")
+        if name is None:
+            raise RuntimeError("this mailbox has no Drafts folder")
+        status, _ = conn.append(_quoted(name), "(\\Draft)", imaplib.Time2Internaldate(_time.time()), message)
+        if status != "OK":
+            raise RuntimeError("the mailbox didn't take the draft")
+        return name
     finally:
         try:
             conn.logout()

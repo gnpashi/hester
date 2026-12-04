@@ -199,7 +199,7 @@ def test_one_server_for_the_site_and_mcp(home):
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
         with urllib.request.urlopen(req) as r:
-            assert len(json.loads(r.read())["result"]["tools"]) == 8
+            assert len(json.loads(r.read())["result"]["tools"]) == 10
     finally:
         httpd.shutdown()
 

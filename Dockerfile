@@ -6,7 +6,7 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONIOENCODING=utf-8
 
-RUN pip install --no-cache-dir "pyyaml>=6,<7" "anthropic>=2,<3" tzdata "cryptography>=44" \
+RUN pip install --no-cache-dir "pyyaml>=6,<7" "anthropic>=2,<3" tzdata "cryptography>=44" "python-dateutil>=2.9,<3" \
  && useradd --create-home --uid 10001 hester \
  && mkdir /data && chown hester /data
 

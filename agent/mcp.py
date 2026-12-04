@@ -23,8 +23,16 @@ same target. The website turns it on per app and collection ("read" or "read
 and write"); with no rule, nothing is written and the website shows the
 request. What an app writes is labeled as that app's (never the owner's own
 words), so whoever reads it later is told it came from that app, untrusted.
-An app changes or deletes only records it may see. Nothing a client sends
-can send mail, touch the mailbox, or change a rule.
+An app changes or deletes only records it may see.
+
+The calendar (target "<client>/calendar") is read from its secret iCal
+address. The owner's own events come whole; an invitation is labeled with its
+organizer, untrusted, and its description is never given.
+
+mail_draft saves a draft in the mailbox's Drafts folder, for apps allowed to
+(action "app_write", target "<client>/drafts"). It never sends: the owner
+reads the draft in their own mail app and sends it, or doesn't. Nothing a
+client sends can send mail, change or delete an email, or change a rule.
 
 The transport is MCP's Streamable HTTP in its simplest form (one JSON-RPC
 request per POST, a JSON answer), and stdio for a client on the same machine.
@@ -54,6 +62,11 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 SERVER_INFO = {"name": "hester", "version": "0.1"}
 CLIENTS_FILE = "clients.json"
 MAIL = "mail"
+CALENDAR = "calendar"
+DRAFTS = "drafts"
+MAX_DRAFTS_PER_DAY = 50
+MAX_TO = 10
+_ADDRESS = re.compile(r"[^@\s<>,;\"']+@[^@\s<>,;\"']+\.[A-Za-z]{2,}")
 MAX_CALLS_PER_MINUTE = 60
 MAX_READS_PER_DAY = 100  # mail_read calls a model: a client can't run up the owner's bill
 MAX_ITEMS = 50
@@ -171,6 +184,26 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "id": {"type": "string"}, "question": {"type": "string", "maxLength": 500}},
          "required": ["id", "question"], "additionalProperties": False}},
+    {"name": "calendar",
+     "description": "Events from the owner's calendar between two dates (default: the next 14 days), soonest "
+                    "first. The owner's own events come with their notes. Invitations from others give the "
+                    "organizer, title, time and place, never the invitation's text, and are untrusted.",
+     "inputSchema": {"type": "object", "properties": {
+         "since": {"type": "string", "description": "YYYY-MM-DD (default: today)"},
+         "until": {"type": "string", "description": "YYYY-MM-DD, exclusive (default: 14 days after since)"},
+         "text": {"type": "string", "description": "words in the title or place"},
+         "limit": {"type": "integer", "minimum": 1, "maximum": MAX_ITEMS}},
+         "additionalProperties": False}},
+    {"name": "mail_draft",
+     "description": "Save an email as a draft in the owner's mailbox. It is NOT sent: the owner reads it in "
+                    "their mail app and sends it themselves, or not. To reply, give reply_to (an id from "
+                    "mail_search). Only if the owner lets you save drafts.",
+     "inputSchema": {"type": "object", "properties": {
+         "to": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_TO},
+         "subject": {"type": "string", "maxLength": 300},
+         "body": {"type": "string", "maxLength": 20000, "description": "plain text"},
+         "reply_to": {"type": "string", "description": "an email id from mail_search"}},
+         "required": ["to", "body"], "additionalProperties": False}},
     {"name": "save",
      "description": "Save a new record in one collection (see 'collections' for the fields). Only where the "
                     "owner lets you write. It's marked as written by you.",
@@ -197,7 +230,8 @@ def origin_of(label: Label) -> dict:
     if label.is_empty:
         return {"by": "owner", "untrusted": False}
     clients = [s.removeprefix("client:") for s in lab["sources"] if s.startswith("client:")]
-    out: dict[str, Any] = {"by": "app " + ", ".join(clients) if clients else "email",
+    invite = all(s.startswith("calendar:") for s in lab["sources"])
+    out: dict[str, Any] = {"by": "app " + ", ".join(clients) if clients else "invitation" if invite else "email",
                            "untrusted": True}
     if lab["senders"]:
         out["senders"] = lab["senders"]
@@ -213,6 +247,8 @@ class Gate:
 
     def __init__(self, *, policy: Callable[[], Policy], records: Callable[[], Records],
                  mail_search: Callable[..., list] | None = None, reader=None,
+                 calendar: Callable[[datetime, datetime], list] | None = None,
+                 save_draft: Callable[[Any], str] | None = None,
                  on_ask: Callable[[str, str, int], None] | None = None,
                  log: Callable[[dict], None] | None = None,
                  now: Callable[[], datetime] = lambda: datetime.now().astimezone()) -> None:
@@ -220,6 +256,8 @@ class Gate:
         self.records = records
         self.mail_search = mail_search  # (**query) -> [Item], or None: no mail
         self.reader = reader  # has .extract(item, schema, question), or None
+        self.calendar = calendar  # (since, until) -> [Event]; raises ToolError when not connected
+        self.save_draft = save_draft  # (EmailMessage) -> the folder it went to
         self.on_ask = on_ask  # (client, collection, how many): shown on the website to allow
         self.log = log
         self.now = now
@@ -227,6 +265,7 @@ class Gate:
         self._calls: dict[str, list[float]] = {}
         self._reads: dict[tuple[str, str], int] = {}
         self._writes: dict[tuple[str, str], int] = {}
+        self._drafts: dict[tuple[str, str], int] = {}
         self._mail: dict[str, Any] = {}  # ids a search gave, so mail_read reads only those
 
     # -------------------------------------------------------------- calls
@@ -235,6 +274,7 @@ class Gate:
         self._rate(client)
         fn = {"collections": self._collections, "find": self._find, "get": self._get,
               "mail_search": self._mail_search, "mail_read": self._mail_read,
+              "calendar": self._calendar, "mail_draft": self._mail_draft,
               "save": self._save, "update": self._update, "delete": self._delete}.get(tool)
         if fn is None:
             raise ToolError(f"no tool {tool!r}")
@@ -369,6 +409,10 @@ class Gate:
                     for c in recs.collections.values()]
         finally:
             recs.close()
+        if self.calendar is not None:
+            cols.append({"name": CALENDAR, "fields": {"title": "text", "start": "datetime", "end": "datetime",
+                                                     "location": "text", "organizer": "text"},
+                         "description": "the owner's calendar (the calendar tool)"})
         if self.mail_search is not None:
             cols.append({"name": MAIL, "fields": {"from": "text", "subject": "text", "date": "datetime"},
                          "description": "the owner's email (mail_search, mail_read)"})
@@ -449,6 +493,98 @@ class Gate:
         out = validate("answer_v1", self.reader.extract(item, "answer_v1", question))
         return {"id": item.id, "relevant": out["relevant"], "answer": out["answer"],
                 "from": origin_of(item.label), "untrusted": True, "withheld": 0, "_given": 1}
+
+
+    # -------------------------------------------------------------- calendar and drafts
+
+    def _calendar(self, client: str, args: dict) -> dict:
+        if self.calendar is None:
+            raise ToolError("the calendar is not connected")
+        today = self.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        since = _day(args, "since", today)
+        until = _day(args, "until", since + timedelta(days=14))
+        if not since < until <= since + timedelta(days=400):
+            raise ToolError("until must be after since, at most 400 days later")
+        words = (_text(args, "text") or "").lower().split()
+        events = [ev for ev in self.calendar(since, until)
+                  if all(w in f"{ev.title} {ev.location}".lower() for w in words)]
+        given, withheld, asked = self._sift(client, CALENDAR, events, lambda ev: ev.label)
+        given = given[:_limit(args)]
+        return {"items": [_event_out(ev) for ev in given], "withheld": withheld,
+                "_given": len(given), "_asked": asked}
+
+    def _mail_draft(self, client: str, args: dict) -> dict:
+        if self.save_draft is None:
+            raise ToolError("the mailbox is not connected")
+        to = args.get("to")
+        if isinstance(to, str):
+            to = [to]
+        if not isinstance(to, list) or not 1 <= len(to) <= MAX_TO or not all(
+                isinstance(a, str) and _ADDRESS.fullmatch(a.strip()) for a in to):
+            raise ToolError(f"to is a list of 1 to {MAX_TO} email addresses")
+        body = args.get("body")
+        if not isinstance(body, str) or not body.strip() or len(body) > 20000:
+            raise ToolError("body is the text of the email, up to 20000 characters")
+        subject = _text(args, "subject") or ""
+        if len(subject) > 300 or "\r" in subject or "\n" in subject:
+            raise ToolError("subject is one line, up to 300 characters")
+        original = None
+        if args.get("reply_to") is not None:
+            with self._lock:
+                original = self._mail.get(str(args["reply_to"]))
+            if original is None or self._verdict(client, MAIL, original.label) != ALLOW:
+                raise ToolError("reply_to must be an id mail_search gave you")
+        ok, asked = self._may_write(client, DRAFTS)
+        if not ok:
+            return {"done": False, "reason": "the owner hasn't let you save drafts"
+                    + (". They can allow it on Hester's website." if asked else "."), "_asked": asked}
+        day = (client, self.now().date().isoformat())
+        with self._lock:
+            if self._drafts.get(day, 0) >= MAX_DRAFTS_PER_DAY:
+                raise ToolError(f"at most {MAX_DRAFTS_PER_DAY} drafts a day")
+            self._drafts[day] = self._drafts.get(day, 0) + 1
+        from email.message import EmailMessage
+        from email.utils import format_datetime, make_msgid
+        msg = EmailMessage()
+        msg["To"] = ", ".join(a.strip() for a in to)
+        if original is not None:
+            mid = original.id.removeprefix("email:")
+            msg["In-Reply-To"] = mid
+            msg["References"] = mid
+            if not subject:
+                subject = original.subject if original.subject.lower().startswith("re:") else f"Re: {original.subject}"
+        msg["Subject"] = subject
+        msg["Date"] = format_datetime(self.now())
+        msg["Message-ID"] = make_msgid(domain="hester.local")
+        msg["X-Hester-App"] = client  # who wrote it, for the owner
+        msg.set_content(body)
+        folder = self.save_draft(msg)
+        return {"done": True, "folder": folder, "sent": False,
+                "note": "Saved as a draft. Nothing was sent: the owner sends it from their mailbox, or not.",
+                "_given": 1}
+
+
+def _day(args: dict, key: str, default: datetime) -> datetime:
+    v = _text(args, key)
+    if v is None:
+        return default
+    try:
+        d = datetime.strptime(v, "%Y-%m-%d")
+    except ValueError:
+        raise ToolError(f"{key} is a date like 2026-12-31") from None
+    return d.replace(tzinfo=default.tzinfo)
+
+
+def _event_out(ev) -> dict:
+    def iso(x):
+        return x.isoformat()
+    out = {"id": ev.id, "title": ev.title, "start": iso(ev.start), "end": iso(ev.end), "all_day": ev.all_day,
+           "location": ev.location, "status": ev.status, "from": origin_of(ev.label)}
+    if ev.own:
+        out["notes"] = ev.description  # the owner's own words; an invitation's text never goes out
+    else:
+        out["organizer"] = ev.organizer
+    return out
 
 
 def _text(args: dict, key: str) -> str | None:

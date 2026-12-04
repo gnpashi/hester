@@ -21,7 +21,8 @@ import yaml
 
 from . import dotenv
 
-SECRET_KEYS = ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AGENT_IMAP_PASSWORD")
+SECRET_KEYS = ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AGENT_IMAP_PASSWORD",
+               "HESTER_CALENDAR_URL")
 MODELS = ("anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-haiku-5.5")
 PROVIDERS = ("openrouter", "anthropic", "openai", "ollama")
 
@@ -105,9 +106,11 @@ class Folder:
         env = self._env()
         return {k: bool(env.get(k)) for k in SECRET_KEYS}
 
-    def set_secrets(self, secrets: dict[str, str]) -> None:
-        """Replace the secrets given; an empty value keeps the old one."""
+    def set_secrets(self, secrets: dict[str, str], remove: tuple[str, ...] = ()) -> None:
+        """Replace the secrets given; an empty value keeps the old one. `remove`: take these out."""
         env = self._env()
+        for key in remove:
+            env.pop(key, None)
         for key, value in secrets.items():
             if key not in SECRET_KEYS:
                 raise FolderError(f"unknown secret {key}")

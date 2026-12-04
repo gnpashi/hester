@@ -48,8 +48,10 @@ what each app may get, so a hijacked app gets nothing more than you allowed.
 | Bank and medical | Never go to any app (a starter deny rule), not from the mail and not from records made from it. |
 | Unsorted senders | Mail from a sender in no category goes to no app (another starter deny rule). A new install puts nobody in any category: you sort senders on the website, by exact address or whole domain (shared providers like gmail.com only by address). No app tool changes categories, so a hijacked app can't move a bank into "shopping". |
 | Writing | Per app and collection (an `app_write` rule, "Read and write" on the website): save, change and delete, only in that collection, only records the app may see, at most 500 writes a day. What an app writes carries that app's label, never yours, so it can't pass as your own words, and every read of it says who wrote it. |
+| Calendar | Read from its secret iCal address, which stays in `.env`. Only apps with a calendar rule. Your own events go with their notes; an invitation is labeled with its organizer, untrusted, and its text never goes to an app (anyone can send an invitation). An organizer in no category is held back like an unsorted sender (a starter deny rule), and bank and medical never go. Nothing can change the calendar. |
+| Drafts | `mail_draft` saves an email in your Drafts folder, only for apps you allowed (an `app_write` rule on `drafts`), at most 50 a day. It never sends: you read it in your mail app and send it or delete it. A reply may only answer an email the app was allowed to see. Each draft says which app wrote it (an `X-Hester-App` header). |
 | `mail_read` | An app asks one question about one email. A separate model with no tools reads that email and answers in a fixed schema. The answer carries the email's label, so the router decides whether the app may have it. Only with an AI key you added. |
-| What apps can't do | No tool sends mail, touches the mailbox, or changes rules or categories. |
+| What apps can't do | No tool sends mail, changes or deletes an email, changes the calendar, or changes rules or categories. The only thing an app can add to your mailbox is a draft, if you allowed it. |
 | The website | Reached the way you chose (`./hester open`): this server only, Tailscale, a Cloudflare Tunnel or HTTPS. Signing in needs a one-time link from the server, the password you set there (scrypt; 10 wrong tries stop password sign-in for 15 minutes) or a passkey (HTTPS only; bound to the site's address, so a look-alike site can't use it). `./hester reset-login` on the server removes the password and passkeys. A session cookie other sites can't use, a token on every form, and the cookie goes only over HTTPS when the site is public. |
 | `/mcp` | Needs an app's token even when the site is public. A browser `Origin` is refused, so a web page can't call it. |
 | The log | Every call is logged with what was given and held back, never the items themselves. |
@@ -63,13 +65,17 @@ Breaking any of these is a security bug (see [SECURITY.md](../SECURITY.md)):
 2. Labels can't be laundered: a record made from an email, or an answer about
    one, is routed as that email.
 3. No app can change rules, categories or permissions, or act as you.
-4. Mail bodies never go to an app.
+4. Mail bodies, and the text of invitations from others, never go to an app.
 5. Secrets stay in `.env`: never sent to an app, a model or a log.
+6. Nothing an app does sends an email. Drafts stay drafts until you send them.
 
 ## What Hester does not protect against
 
 - **What an app does with what it got.** Once you allow an app to see
   something, what it does with it is outside Hester.
+- **A draft you send without reading.** A tricked app can write a draft that
+  carries data you allowed it to see, addressed to someone else. It waits in
+  Drafts until you send it: check who it's going to and what it says.
 - **Your rules.** A rule that allows too much allows too much. Allow what an
   app actually asked for, one collection at a time.
 - **Wrong answers from `mail_read`.** The reader can misread an email (by

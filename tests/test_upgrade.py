@@ -64,7 +64,7 @@ def test_only_the_missing_rule_is_added(tmp_path):
     assert "bank-and-medical-not-to-apps" in {r.id for r in load_policy(home / "rules").rules}
     upgrade_folder(home)
     added = yaml.safe_load((home / "rules" / ADDED_RULES_FILE).read_text(encoding="utf-8"))
-    assert [r["id"] for r in added["rules"]] == ["unsorted-mail-not-to-apps"]
+    assert [r["id"] for r in added["rules"]] == ["unsorted-mail-not-to-apps", "unsorted-calendar-not-to-apps"]
     load_policy(home / "rules")  # no duplicate ids
 
 

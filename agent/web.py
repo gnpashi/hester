@@ -24,7 +24,7 @@ import io
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -32,7 +32,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urlparse
 
 from .access import Access
-from .mcp import MAIL, Clients, Gate, ToolError, mcp_post
+from .mcp import CALENDAR, DRAFTS, MAIL, Clients, Gate, ToolError, mcp_post
 
 COOKIE = "hester_session"
 MAX_FORM = 20_000
@@ -51,14 +51,16 @@ class Home:
         self.access = Access(self.folder / "access.sqlite")
         self.clients = Clients(self.folder)
         self.now = now
+        from .connectors.ical import fetch as fetch_calendar
         from .folder import (check_anthropic, check_gmail, check_imap, check_openai, check_openrouter,
                              detect_authserv)
         self.checks = {"gmail": check_gmail, "imap": check_imap, "authserv": detect_authserv,
                        "openrouter": check_openrouter, "anthropic": check_anthropic, "openai": check_openai,
-                       **(checks or {})}
+                       "calendar": fetch_calendar, **(checks or {})}
+        self._ics: tuple | None = None  # (monotonic, url, text): the calendar file, kept a few minutes
         self.gate = Gate(policy=self._policy, records=self.records, mail_search=self._mail_search,
                          reader=_LazyReader(self), on_ask=lambda c, col, n: self.access.asked(c, col, n, self.now()),
-                         log=self._log, now=self.now)
+                         log=self._log, now=self.now, calendar=self.calendar_events, save_draft=self._save_draft)
 
     def cfg(self) -> dict | None:
         if not (self.folder / "config.yaml").is_file():
@@ -97,6 +99,34 @@ class Home:
             items, _ = store.searcher(search=search, folder=folder, since=since, until=None, limit=limit)
             return items
         return store.query(search=search, since=since, limit=limit)
+
+    CALENDAR_FOR = 300  # seconds the calendar file is kept before it's fetched again
+
+    def calendar_events(self, since, until, url: str | None = None) -> list:
+        """The calendar's events in [since, until), labeled by who organized them."""
+        import time
+        from .categories import load_categories, parse_categories
+        from .config import calendar_url, owner_address, owner_zone
+        from .connectors.ical import CalendarError, parse
+        cfg = self._need()
+        url = url or calendar_url(cfg)
+        if not url:
+            raise ToolError("the calendar is not connected")
+        hit = self._ics
+        if not hit or hit[1] != url or time.monotonic() - hit[0] > self.CALENDAR_FOR:
+            try:
+                text = self.checks["calendar"](url)
+            except CalendarError as e:
+                raise ToolError(f"the calendar didn't answer: {e}") from None
+            hit = self._ics = (time.monotonic(), url, text)
+        p = self.categories_path()
+        cats = load_categories(p) if p.is_file() else parse_categories({})
+        return parse(hit[2], owner={owner_address(cfg) or ""}, categories=cats, since=since, until=until,
+                     zone=owner_zone(cfg))
+
+    def _save_draft(self, msg) -> str:
+        from .config import save_draft
+        return save_draft(self._need(), msg)
 
     def _log(self, entry: dict) -> None:
         from .config import log_path
@@ -309,7 +339,7 @@ ICONS = {
 }
 NAV = (("/", "Home", "home", ()), ("/categories", "Mail categories", "mail", ()),
        ("/data", "Your data", "data", ()), ("/activity", "Activity", "activity", ()),
-       ("/settings", "Settings", "gear", ("Signing in", "Mailbox", "AI")))
+       ("/settings", "Settings", "gear", ("Signing in", "Mailbox", "AI", "Calendar")))
 
 
 
@@ -595,6 +625,8 @@ class Site:
             return self._mail_setup(method, form)
         if path == "/setup/ai":
             return self._ai_setup(method, form)
+        if path == "/setup/calendar":
+            return self._calendar_setup(method, form, query)
         if not h.ready():
             return 303, "", {"Location": "/setup/mail"}
         if path == "/" and method == "GET":
@@ -704,6 +736,71 @@ class Site:
                 one.write_config(cfg)
             except Exception:
                 pass  # an unknown zone: keep the server's
+
+    def _calendar_setup(self, method, form, query=None):
+        from .config import CALENDAR_ENV
+        from .connectors.ical import CalendarError, https_url
+        from .folder import Folder
+        h = self.home
+        cfg = h.cfg()
+        if cfg is None:
+            return 303, "", {"Location": "/setup/mail"}
+        on = bool(cfg.get("calendar")) and _env_set(h.folder, CALENDAR_ENV)
+        error = msg = ""
+        if method == "POST":
+            one = Folder(h.folder)
+            if form.get("remove"):
+                one.set_secrets({}, remove=(CALENDAR_ENV,))
+                os.environ.pop(CALENDAR_ENV, None)
+                c = one.config()
+                c.pop("calendar", None)
+                one.write_config(c)
+                return 303, "", {"Location": "/setup/calendar?removed=1"}
+            try:
+                url = https_url(form.get("url", ""))
+                now = h.now()
+                events = h.calendar_events(now - timedelta(days=1), now + timedelta(days=30), url=url)
+            except (CalendarError, ToolError) as ex:
+                error = str(ex).removeprefix("the calendar didn't answer: ")
+            else:
+                one.set_secrets({CALENDAR_ENV: url})
+                os.environ[CALENDAR_ENV] = url
+                c = one.config()
+                c["calendar"] = {"url_env": CALENDAR_ENV}
+                one.write_config(c)
+                return 303, "", {"Location": f"/setup/calendar?found={len(events)}"}
+        query = query or {}
+        if "found" in query and on:
+            n = (query["found"] or ["0"])[0]
+            msg = (f"Connected. {n} events in the next 30 days. Choose on each app's page whether it "
+                   "may read the calendar.") if n.isdigit() else ""
+        elif "removed" in query:
+            msg = "The calendar is disconnected, and its address is deleted."
+        return 200, page("Calendar", self._calendar_page(on, error, msg)), {}
+
+    def _calendar_page(self, on: bool, error: str, msg: str = "") -> str:
+        return f"""<h1>Your calendar <span class="muted">(optional)</span></h1>
+            {f'<p class="ok">{e(msg)}</p>' if msg else ''}
+            <p class="lead">Apps you allow can read your events through Hester. She only reads it:
+            nothing can change your calendar from here.</p>
+            {f'<p class="warn">{e(error)}</p>' if error else ''}
+            <div class="card"><b>Who sees what.</b> Your own events go to apps you allow, with their notes.
+            An invitation from someone else goes only if you put its organizer in a mail category, and never
+            with its text: anyone can send you an invitation, and its text could carry instructions.
+            Bank and medical never go.</div>
+            <h2>{'Connected' if on else 'Connect it'}</h2>
+            <form method="post" action="/setup/calendar" class="card">{{csrf}}
+            <p class="muted" style="margin-top:0"><b>Google Calendar:</b> on a computer, open Google Calendar,
+            then Settings (the gear), then your calendar under "Settings for my calendars", then
+            <b>Integrate calendar</b>. Copy the <b>Secret address in iCal format</b>.
+            Outlook, iCloud and Fastmail have one too (an address ending in .ics).</p>
+            <p class="muted">Keep it private: anyone with it can read the calendar. Hester keeps it with
+            your other secrets on the server.</p>
+            <label for="url">{'A new address' if on else 'The secret address'}</label>
+            <input type="password" id="url" name="url" autocomplete="off" placeholder="https://calendar.google.com/calendar/ical/...">
+            <p><button>Check and save</button></p></form>
+            {'<form method="post" action="/setup/calendar">{csrf}<input type="hidden" name="remove" value="1">'
+             '<button class="danger">Disconnect the calendar</button></form>' if on else ''}"""
 
     def _ai_set(self) -> bool:
         f = self.home.folder
@@ -898,8 +995,10 @@ class Site:
         cfg = h.cfg() or {}
         src = cfg.get("source", {})
         ai = "Set" if self._ai_set() else "Not set · mail_read is off"
+        cal = "Connected" if cfg.get("calendar") and _env_set(h.folder, "HESTER_CALENDAR_URL") else "Not connected"
         return page("Settings", f"""<h1>Settings</h1><div class="tiles">
             <a class="tile" href="/setup/mail"><small>Mailbox</small><b>{e(src.get('user'))}</b></a>
+            <a class="tile" href="/setup/calendar"><small>Calendar</small><b>{e(cal)}</b></a>
             <a class="tile" href="/setup/ai"><small>AI key</small><b>{e(ai)}</b></a>
             <a class="tile" href="/categories"><small>Mail categories</small><b>Who counts as bank, work, shopping</b></a>
             <a class="tile" href="/security"><small>Signing in</small><b>{e(self._sign_in_summary())}</b></a>
@@ -1049,7 +1148,7 @@ class Site:
             {COPY_JS}"""), {}
 
     def _app(self, name, method, form, query):
-        from .app_rules import permissions, set_permissions
+        from .app_rules import empty, permissions, set_permissions
         h = self.home
         recs = h.records()
         try:
@@ -1064,11 +1163,13 @@ class Site:
                 c for c in h.categories() if form.get(f"m_{c}")]
             if mail_mode == "some" and not mail:
                 mail = None
-            set_permissions(h.rules_dir(), name, cols, mail, h.now().date().isoformat(), write)
-            for c in cols + [f"write:{w}" for w in write] + ([MAIL] if mail is not None else []):
+            calendar, drafts = form.get("calendar") == "yes", form.get("drafts") == "1"
+            set_permissions(h.rules_dir(), name, cols, mail, h.now().date().isoformat(), write, calendar, drafts)
+            for c in (cols + [f"write:{w}" for w in write] + ([MAIL] if mail is not None else [])
+                      + ([CALENDAR] if calendar else []) + ([f"write:{DRAFTS}"] if drafts else [])):
                 h.access.clear_request(name, c)
             return 303, "", {"Location": f"/apps/{name}?saved=1"}
-        p = permissions(h.rules_dir()).get(name, {"collections": [], "write": [], "mail": None})
+        p = permissions(h.rules_dir()).get(name, empty())
 
         def level(c):
             return "write" if c in p["write"] else "read" if c in p["collections"] else "none"
@@ -1093,6 +1194,16 @@ class Site:
             f"""<label class="check"><input type="radio" name="mail" value="{v}" {'checked' if mode == v else ''}> {t}</label>"""
             for v, t in (("none", "No mail"), ("all", "All sorted mail (not bank, not medical, not unsorted senders)"),
                          ("some", "Only these kinds:")))
+        cal_on = bool((h.cfg() or {}).get("calendar"))
+        cal_html = "".join(
+            f"""<label class="check"><input type="radio" name="calendar" value="{v}"
+            {'checked' if p['calendar'] == (v == 'yes') else ''}> {t}</label>"""
+            for v, t in (("no", "No calendar"),
+                         ("yes", "Your events, and invitations from people you've put in a category "
+                                 "(their time and place, never their text; not bank, not medical)")))
+        if not cal_on:
+            cal_html += ('<p class="muted" style="font-size:13px">The calendar is not connected yet: '
+                         '<a href="/setup/calendar">connect it</a>.</p>')
         asked = [r for r in h.access.requests(name)]
         asked_html = "".join(f"<li>{e(_what(r['collection']))} ({e(r['n'])})</li>" for r in asked)
         body = f"""<h1>{e(name)}</h1>
@@ -1104,6 +1215,12 @@ class Site:
             the ones it can see. What it writes is marked as written by {e(name)}.</p>{boxes}
             <h2>Mail</h2><p class="muted">As fields only: sender, verified or not, subject, date. Never the text.</p>
             {radios}<div style="margin-left:24px">{cats}</div>
+            <h2>Drafts</h2>
+            <label class="check"><input type="checkbox" name="drafts" value="1" {'checked' if p['drafts'] else ''}>
+            <span><b>Save drafts in your mailbox.</b> {e(name)} may write an email or a reply and leave it in
+            your Drafts folder. <b>Nothing is sent:</b> you read it in your mail app and send it yourself, or
+            delete it. Check who it's going to before you send.</span></label>
+            <h2>Calendar</h2>{cal_html}
             <p><button>Save</button></p></form>
             <form method="post" action="/apps/{e(name)}/remove">{{csrf}}
             <button class="danger">Remove {e(name)} (its token stops working)</button></form>"""
@@ -1197,13 +1314,17 @@ class _Show(Exception):
 
 
 def _what(collection: str) -> str:
+    if collection == f"write:{DRAFTS}":
+        return "to save drafts in your mailbox"
+    if collection == CALENDAR:
+        return "for your calendar"
     if collection.startswith("write:"):
         return f"to write to your {collection.removeprefix('write:')}"
     return "for your mail" if collection == MAIL else f"for your {collection}"
 
 
 def _chips(p: dict | None) -> str:
-    if not p or (not p["collections"] and p["mail"] is None):
+    if not p or (not p["collections"] and p["mail"] is None and not p.get("calendar") and not p.get("drafts")):
         return '<span class="chip">sees nothing yet</span>'
     out = [f'<span class="chip w">{e(c)} · read and write</span>' if c in p.get("write", ())
            else f'<span class="chip">{e(c)} · read</span>' for c in p["collections"]]
@@ -1211,6 +1332,10 @@ def _chips(p: dict | None) -> str:
         out.append('<span class="chip">mail · all sorted</span>')
     elif p["mail"]:
         out.append(f'<span class="chip">mail · {e(", ".join(p["mail"]))}</span>')
+    if p.get("calendar"):
+        out.append('<span class="chip">calendar · read</span>')
+    if p.get("drafts"):
+        out.append('<span class="chip w">mail · saves drafts</span>')
     return "".join(out)
 
 

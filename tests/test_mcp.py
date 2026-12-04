@@ -132,7 +132,7 @@ def test_get_by_id_follows_the_same_rules(setup):
 def test_there_is_no_tool_that_acts_outside_the_store(setup):
     gate, *_ = setup
     from agent.mcp import TOOLS, ToolError
-    assert {t["name"] for t in TOOLS} == {"collections", "find", "get", "mail_search", "mail_read",
+    assert {t["name"] for t in TOOLS} == {"collections", "find", "get", "mail_search", "mail_read", "calendar", "mail_draft",
                                          "save", "update", "delete"}
     for tool in ("send_email", "add_rule", "run_command", "archive", "trash"):
         with pytest.raises(ToolError):

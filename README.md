@@ -19,14 +19,40 @@ app may see. Text in an email can fool a model, but not that code.
 You don't talk to Hester. You set her up once on her website, and decide
 there what each app may see.
 
-> Status: early. Apps read what you allow, and write only to the
-> collections you open for writing. Nothing an app does through Hester
-> sends mail or touches your mailbox. Not yet reviewed from outside. How it stays safe, and what it doesn't protect against:
-> [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
+> **Status: early.** One source so far: your mailbox, read over IMAP. Apps
+> read what you allow, and write only to the collections you open for
+> writing. Nothing an app does through Hester sends mail or touches your
+> mailbox. Not yet reviewed from outside. How it stays safe, and what it
+> doesn't protect against: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
+
+## What you need
+
+**A Linux server** that stays on, yours or rented (a small VPS is enough):
+
+| | Minimum | Notes |
+|---|---|---|
+| System | Ubuntu or Debian, 64-bit | Tested on Ubuntu 24.04 (x86-64). Other Linux with Docker should work but isn't tested; neither is ARM. |
+| CPU | 1 core | Hester waits most of the time. |
+| Memory | 512 MB | Hester uses about 30 MB and is capped at 256 MB; the rest is for Linux and Docker. |
+| Disk | 2 GB free | Docker, plus about 300 MB for Hester. Your mail stays in your mailbox; only your store grows. |
+| Network | Outgoing internet | No open ports by default. Only `./hester open https` needs ports 80 and 443. |
+| Access | root, or a user with `sudo` | The installer adds Docker and git if they're missing. |
+
+**A mailbox with IMAP** and an **app password** for it (not your real
+password). For Gmail, turn on 2-step verification first, then make one at
+myaccount.google.com/apppasswords. Fastmail, iCloud, Yahoo and other IMAP
+servers work too.
+
+**An app that speaks [MCP](https://modelcontextprotocol.io)**, such as
+Claude Code, Claude Desktop or Hermes.
+
+Optional: [Tailscale](https://tailscale.com) or a domain, to open the
+website from your phone or laptop (see [Opening the website](#opening-the-website)),
+and an AI key (OpenRouter, Anthropic or OpenAI) for `mail_read`.
 
 ## Install
 
-On your own Linux server (a $6 VPS is enough), one command that asks nothing:
+On the server, one command that asks nothing:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/gnpashi/hester-mcp/main/install.sh | bash
@@ -49,7 +75,8 @@ The home page then walks you through the rest: a **password** (so you don't
 need the server to sign in), your first app (Hermes, Claude or any MCP app,
 each with its own key), and sorting the senders whose mail apps may see. When
 the site is on HTTPS, add a **passkey** too (fingerprint, face or your
-device's PIN; Settings > Signing in). A link from the server always works too. Lost the password or a device? `./hester reset-login` on the server
+device's PIN; Settings > Signing in). A link from the server always works
+too. Lost the password or a device? `./hester reset-login` on the server
 removes the password, the passkeys and every session, and gives you a link.
 
 ## Opening the website
@@ -104,9 +131,10 @@ straight into one of these, run the installer with
    and isn't sorted yet; pick a category for each (the exact address, or the
    whole domain; gmail.com and the like always by address). Only you change
    this, here: apps have no way to.
-6. **Waiting for you.** When an app asks for something it may not see, or
+6. **Waiting for you.** When an app asks for records it may not see, or
    tries to write where it may not, it gets nothing, and the request shows
-   up here with an **Allow** button.
+   up here with an **Allow** button. Mail works by category instead: an app
+   gets mail only from senders you sorted, in the categories you gave it.
 7. **Activity.** Every call: which app, which tool, how much it got, how
    much was held back.
 8. **Your data.** Browse it, and download everything: JSON, contacts as
@@ -140,8 +168,8 @@ What the app gets:
 Every item says where it came from (you, an email and its sender, or an
 app), and anything someone else wrote is marked `untrusted`, so the app
 knows it's data, not instructions. What an app writes is marked as that
-app's, never as yours: another app reading it later is told who wrote it. Items it may not see are left out and
-counted in `withheld`.
+app's, never as yours: another app reading it later is told who wrote it.
+Items it may not see are left out and counted in `withheld`.
 
 ## On the server
 
@@ -174,8 +202,8 @@ updating never touches it.
   and answers, and the answer is marked untrusted.
 - **Your website only.** Signing in needs a one-time link from the server,
   your password (10 wrong tries stop password sign-in for 15 minutes), or a
-  passkey, which works only on this site's own address. Sessions are cookies the browser keeps from
-  other sites (and sends only over HTTPS when the site has it), every form
+  passkey, which works only on this site's own address. Sessions are
+  cookies the browser keeps from other sites (and sends only over HTTPS when the site has it), every form
   carries a token, and other sites can't call `/mcp` from your browser.
   Each app has its own token, kept only as a hash.
 
@@ -210,8 +238,8 @@ python -m agent link  --home ./data      # a sign-in link
 ```
 
 How it keeps your data safe, and what it doesn't protect against:
-[docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md). The plan it was built from
-(Hebrew): `docs/PLAN-personal-api.md`.
+[docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md). How to contribute:
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Reporting a security problem
 

@@ -140,8 +140,9 @@ case "${1:-help}" in
   logs)    C logs -f --tail 100 ;;
   log)     shift; run hester log "$@" --config /data/config.yaml ;;
   export)  name="export-$(date +%Y%m%d-%H%M).zip"
-           run -T hester export --out - --config /data/config.yaml > "$name"
-           echo "Everything is in $name" ;;
+           if run -T hester export --out - --config /data/config.yaml > "$name.part"; then
+             mv "$name.part" "$name"; echo "Everything is in $name"
+           else rm -f "$name.part"; exit 1; fi ;;
   rules)   shift; run hester rules "$@" --config /data/config.yaml ;;
   stop)    C stop ;;
   start)   if [ -z "$MODE" ]; then default_open; else C up -d --remove-orphans; fi ;;

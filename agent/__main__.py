@@ -67,6 +67,11 @@ def main(argv: list[str] | None = None) -> int:
             return link_command(args.home, args.url)
         return mcp_command(args.home, args.client)
 
+    from pathlib import Path
+    if not Path(args.config).is_file():  # the mailbox isn't set up yet: nothing to show
+        print("Hester isn't set up yet. Open her website and connect the mailbox first (./hester link).",
+              file=sys.stderr)
+        return 1
     cfg = load_config(args.config)
     if args.cmd in ("clients", "export"):
         from .mcp_command import clients_command, export_command

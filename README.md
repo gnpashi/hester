@@ -57,7 +57,7 @@ and an AI key (OpenRouter, Anthropic or OpenAI) for `mail_read`.
 On the server, one command that asks nothing:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/gnpashi/hester-mcp/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/gnpashi/hester/main/install.sh | bash
 ```
 
 It installs Docker if needed, starts Hester in one locked-down container,

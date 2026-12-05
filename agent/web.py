@@ -348,7 +348,7 @@ def e(x: Any) -> str:
     return html.escape("" if x is None else str(x), quote=True).replace("{", "&#123;").replace("}", "&#125;")
 
 
-DOCS = "https://github.com/gnpashi/hester-mcp#readme"  # the explanations live there, not on every page
+DOCS = "https://github.com/gnpashi/hester#readme"  # the explanations live there, not on every page
 
 
 def page(title: str, body: str, *, nav: bool = True) -> str:

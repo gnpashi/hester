@@ -2,7 +2,7 @@
 # Hester: install on your own Linux server (Ubuntu/Debian) with one command.
 # It asks nothing:
 #
-#   curl -fsSL https://raw.githubusercontent.com/gnpashi/hester-mcp/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/gnpashi/hester/main/install.sh | bash
 #
 # What it does, and nothing else:
 #   1. installs Docker and git if they're missing;
@@ -17,7 +17,7 @@
 # HESTER_OPEN="https auto" (or any ./hester open arguments) picks that instead.
 set -euo pipefail
 
-REPO="${HESTER_REPO:-https://github.com/gnpashi/hester-mcp.git}"
+REPO="${HESTER_REPO:-https://github.com/gnpashi/hester.git}"
 # Run from a clone (./install.sh, e.g. cloned over SSH with a deploy key)? Use that
 # clone and its own remote. Under `curl | bash` there is no file: ~/hester.
 HERE=""

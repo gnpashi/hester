@@ -1,14 +1,6 @@
 # What never happens, even if you allow an app. Deny wins over every allow rule.
+# Sensitive categories (bank, medical...) are in sensitive.yaml.
 rules:
-  # Apps connected over MCP (Hermes, Claude...) get no bank or medical data,
-  # not from the mail and not from records saved from it. The one way past it:
-  # on an app's page you can let that one app have bank or medical (written
-  # here as an `except` entry for that app and category).
-  - id: bank-and-medical-not-to-apps
-    deny:
-      action: share
-      categories: [bank, medical]
-
   # Mail from a sender you haven't put in any category goes to no app. Sort
   # senders on the website (Mail categories); nothing is sorted at the start.
   - id: unsorted-mail-not-to-apps

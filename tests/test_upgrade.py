@@ -33,7 +33,7 @@ def test_an_old_folder_gets_the_app_rules_and_loses_the_example_senders(tmp_path
     assert mail_to(load_policy(home / "rules").with_rule(allow_mail), Label.of(UNSORTED)) == ALLOW  # the hole
 
     done = upgrade_folder(home)
-    assert len(done) == 2
+    assert len(done) == 3 and done[0] == "moved bank-and-medical-not-to-apps to sensitive.yaml"
     policy = load_policy(home / "rules").with_rule(allow_mail)
     assert mail_to(policy, Label.of(UNSORTED)) == DENY
     bank = Origin("email:<b@bank.co.il>", "a@bank.co.il", True, frozenset({"bank"}))
@@ -60,9 +60,12 @@ def test_what_the_owner_sorted_stays(tmp_path):
 
 
 def test_only_the_missing_rule_is_added(tmp_path):
-    home = old_folder(tmp_path)  # it has bank-and-medical-not-to-apps already (finance.yaml)
+    home = old_folder(tmp_path)  # it has bank-and-medical-not-to-apps (finance.yaml): it moves
     assert "bank-and-medical-not-to-apps" in {r.id for r in load_policy(home / "rules").rules}
     upgrade_folder(home)
+    ids = {r.id for r in load_policy(home / "rules").rules}
+    assert "sensitive-not-to-apps" in ids and "bank-and-medical-not-to-apps" not in ids
+    assert "receipts-to-budget" in (home / "rules" / "finance.yaml").read_text(encoding="utf-8")
     added = yaml.safe_load((home / "rules" / ADDED_RULES_FILE).read_text(encoding="utf-8"))
     assert [r["id"] for r in added["rules"]] == ["unsorted-mail-not-to-apps", "unsorted-calendar-not-to-apps"]
     load_policy(home / "rules")  # no duplicate ids

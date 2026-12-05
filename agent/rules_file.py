@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from .router import Policy, Rule, RuleError, parse_policy, rule_to_dict
+from .router import Policy, Rule, RuleError, parse_policy
 
 
 def rule_files(path: str | Path) -> list[Path]:
@@ -123,40 +123,6 @@ def file_of_rule(path: str | Path, rule_id: str) -> Path:
         if any(r.id == rule_id for r in _parse_text(f.read_text(encoding="utf-8"), f.name).rules):
             return f
     raise RuleError(f"no rule with id: {rule_id}")
-
-
-def replace_rule(path: str | Path, new: Rule) -> None:
-    """Write `new` in place of the rule with its id, in whichever file has it.
-    Only that rule's own lines change; the comments around it stay."""
-    f = file_of_rule(path, new.id)
-    text = f.read_text(encoding="utf-8")
-    before = _parse_text(text, f.name)
-    lines = text.splitlines(keepends=True)
-    head = re.compile(rf"^(\s*)-\s+id:\s*['\"]?{re.escape(new.id)}['\"]?\s*$")
-    start = next((i for i, l in enumerate(lines) if head.match(l.rstrip("\r\n"))), None)
-    if start is None:
-        raise RuleError(f"rule {new.id} is not written as '- id: {new.id}'; change it by hand")
-    indent = len(head.match(lines[start].rstrip("\r\n")).group(1))
-    end = start + 1
-    while end < len(lines):
-        line = lines[end].rstrip("\r\n")
-        if line.strip() and not line.strip().startswith("#") and len(line) - len(line.lstrip()) <= indent:
-            break
-        end += 1
-    # Comments and blank lines at the end belong to whatever follows.
-    while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].strip().startswith("#")):
-        end -= 1
-    newline = "\r\n" if lines[start].endswith("\r\n") else "\n"
-    dumped = yaml.safe_dump([rule_to_dict(new)], sort_keys=False, allow_unicode=True).splitlines()
-    block = "".join(" " * indent + l + newline for l in dumped)
-    new_text = "".join(lines[:start]) + block + "".join(lines[end:])
-    after = _parse_text(new_text, f.name)
-    want = tuple(new if r.id == new.id else r for r in before.rules)
-    if after.rules != want or after.default != before.default or after.own_data != before.own_data:
-        raise RuleError(f"could not change {new.id} safely; edit {f.name} by hand")
-    tmp = f.with_name(f.name + ".tmp")
-    tmp.write_text(new_text, encoding="utf-8", newline="")
-    tmp.replace(f)
 
 
 # ------------------------------------------------------------ merging similar rules

@@ -114,43 +114,82 @@ straight into one of these, run the installer with
 
 ## On the website
 
+The site keeps its pages short. What each part does, and why:
+
 1. **Your mailbox.** Your address and an **app password** (not your real
-   password; for Gmail: myaccount.google.com/apppasswords). Hester checks it
-   before saving. Gmail, Fastmail, iCloud, Yahoo, or any IMAP server.
-2. **An AI key** (optional). Only for `mail_read`, where an app asks one
-   email a question and a separate model with no tools answers. OpenRouter,
-   Anthropic or OpenAI. A cheap model is enough.
-3. **Your calendar** (optional; Settings > Calendar). Paste its **secret
-   address in iCal format** (Google Calendar: Settings > your calendar >
-   Integrate calendar). Hester only reads it. Your own events go to apps you
-   allow with their notes; an invitation from someone else goes only if its
-   organizer is in a category, and never with its text.
-4. **Apps.** Add one ("hermes"): you get its token once, and a ready-made
-   MCP config to paste into the app. A new app sees **nothing**.
-5. **What each app may see and change.** For each collection (contacts,
-   events, receipts, notes, health, tasks): **No**, **Read**, or **Read and
-   write** (save new records, change or delete the ones it can see). Mail:
-   none, all, or only some kinds (work, personal, shopping...), always read
-   only. The calendar: on or off. Bank and medical go to no app unless you
-   turn them on for that one app (each separately, off by default, with a
-   warning: if that app is ever tricked, this data can leak).
-   **Drafts**: whether the app may leave emails in your Drafts folder.
-   Nothing is ever sent: you read a draft in your mail app and send it, or
-   delete it.
-6. **Mail categories.** Who counts as bank, medical, work, shopping...
+   password; for Gmail, turn on 2-step verification, then make one at
+   myaccount.google.com/apppasswords). Hester checks it before saving.
+   Gmail, Fastmail, iCloud, Yahoo, or any IMAP server. She reads the mailbox
+   only when an app you allowed asks, and hands over fields (sender,
+   subject, date), never the text of an email.
+2. **Signing in.** Set a password (at least 12 characters; 10 wrong tries
+   stop password sign-in for 15 minutes) so you don't need a link from the
+   server each time. With HTTPS you can add a passkey (fingerprint, face or
+   your device's PIN): nothing to remember or steal, and it doesn't work on
+   a look-alike site. A link from the server (`./hester link`) always works.
+   Locked out: `./hester reset-login` on the server removes the password,
+   the passkeys and every session, and gives you a link. If a sign-in link
+   says it was already used and you never opened it, someone else did: get
+   a new one, sign in, and press **Sign out everywhere** in Settings.
+3. **An AI key** (optional). Only for `mail_read`, where an app asks one
+   email a question and a separate model with no tools reads the email and
+   answers. Everything else works without it. OpenRouter, Anthropic or
+   OpenAI; a cheap model is enough.
+4. **Your calendar** (optional; Settings > Calendar). Paste its **secret
+   address in iCal format**. Google Calendar: on a computer, Settings (the
+   gear) > your calendar under "Settings for my calendars" > **Integrate
+   calendar** > **Secret address in iCal format**. Outlook, iCloud and
+   Fastmail have one too (an address ending in .ics). Keep it private:
+   anyone with it can read the calendar. Hester keeps it with your other
+   secrets on the server, and only reads the calendar: nothing can change
+   it from here. Your own events go to apps you allow, with their notes. An
+   invitation from someone else goes only if its organizer is in a mail
+   category, and never with its text: anyone can send you an invitation,
+   and its text could carry instructions.
+5. **Apps.** Add one ("hermes"): you get its key once, and a ready-made MCP
+   config to paste into the app. Copy the key before you leave the page; if
+   you lose it, remove the app and add it again. A new app sees **nothing**.
+6. **What each app may see and change.** On the app's page:
+   - **Records**, per collection (contacts, events, receipts, notes, health,
+     tasks): **No**, **Read**, or **Read and write**: it may also save new
+     records there, and change or delete the ones it can see. What it writes
+     is marked as written by that app.
+   - **Mail**: none, all sorted mail, or only some categories. Always read
+     only, as fields.
+   - **Drafts**: whether the app may leave emails in your Drafts folder.
+     Nothing is ever sent: you read a draft in your mail app and send it, or
+     delete it. Check who it's going to before you send.
+   - **Calendar**: on or off.
+   - **Sensitive**: which sensitive categories this one app may have (see
+     the next step). Off by default.
+
+   Changes count from the app's next call.
+7. **Mail categories.** Who counts as bank, medical, work, shopping...
+   Who sent a message decides its category, never what the message says.
    Nothing is sorted at the start, and mail from a sender in no category
    goes to **no** app. The page lists who wrote to you in the last 30 days
-   and isn't sorted yet; pick a category for each (the exact address, or the
-   whole domain; gmail.com and the like always by address). Only you change
-   this, here: apps have no way to.
-7. **Waiting for you.** When an app asks for records it may not see, or
+   and isn't sorted yet; pick a category for each: the exact address, or
+   the whole domain (a domain covers its subdomains: bank.co.il covers
+   mail.bank.co.il). Shared providers like gmail.com always go by address.
+   Only you change this, here: apps have no way to.
+
+   **Sensitive categories.** Bank and medical start as sensitive; you can
+   mark any category sensitive (a lawyer, the kids' school) or unmark one.
+   A sensitive category goes to no app: not its mail, not records made from
+   that mail, not invitations from those senders, and "all sorted mail"
+   leaves it out. An app gets it only if you tick it on that app's page.
+   Do that only for an app you trust: if that app is ever tricked (by an
+   email or a web page it reads somewhere else), what it has can leak, and
+   these are what does the most harm.
+8. **Waiting for you.** When an app asks for records it may not see, or
    tries to write where it may not, it gets nothing, and the request shows
-   up here with an **Allow** button. Mail works by category instead: an app
-   gets mail only from senders you sorted, in the categories you gave it.
-8. **Activity.** Every call: which app, which tool, how much it got, how
+   up on the home page with an **Allow** button. Mail works by category
+   instead: an app gets mail only from senders you sorted, in the categories
+   you gave it.
+9. **Activity.** Every call: which app, which tool, how much it got, how
    much was held back.
-9. **Your data.** Browse it, and download everything: JSON, contacts as
-   vCard, events and tasks as iCal.
+10. **Your data.** Browse it, and download everything: JSON, contacts as
+    vCard, events and tasks as iCal.
 
 ## Connecting an app
 
@@ -195,7 +234,7 @@ Items it may not see are left out and counted in `withheld`.
 | `./hester status` / `logs` | Is it running? What is it doing? |
 | `./hester log` | What apps asked for, what they got, what was held back. |
 | `./hester export` | Everything in your store, in one zip, here. |
-| `./hester rules list` | The rules. The website writes `apps.yaml`; the rest are yours. |
+| `./hester rules list` | The rules. The website writes `apps.yaml` and `sensitive.yaml`; the rest are yours. |
 | `./hester update` | The latest version. Keeps everything. |
 | `./hester stop` / `start` / `restart` | |
 
@@ -211,6 +250,10 @@ updating never touches it.
 - **Router.** Before an item goes to an app, plain code checks its label
   against your rules: this app, this collection, this kind of data. `deny`
   always wins. With no rule, the app gets nothing.
+- **Sensitive categories.** Bank and medical (and any category you mark)
+  are held back by a deny rule of their own (`rules/sensitive.yaml`, written
+  by the website). Letting one app have one is written into that rule as an
+  exception naming the app and the category, never as an allow rule.
 - **Drafts, not sending.** No tool sends an email. An app you allow can
   leave a draft; it waits in your Drafts folder until you send it, and says
   which app wrote it.

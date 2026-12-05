@@ -113,8 +113,31 @@ def init_folder(folder: str | Path, email: str, provider: str = "gmail", host: s
 
 # Folders made before these rules existed lack them. Without the second, mail
 # from a sender in no category could reach an app allowed to read mail.
-APP_PROTECTIONS = ("bank-and-medical-not-to-apps", "unsorted-mail-not-to-apps", "unsorted-calendar-not-to-apps")
+APP_PROTECTIONS = ("unsorted-mail-not-to-apps", "unsorted-calendar-not-to-apps")
 ADDED_RULES_FILE = "protect-apps.yaml"
+
+
+def _sensitive_file(rules: Path) -> list[str]:
+    """Sensitive categories live in sensitive.yaml, which the website writes.
+    Older folders had bank and medical as a rule in their own files: move it
+    there, with any app it let through. A folder with neither gets the start."""
+    from .app_rules import DEFAULT_SENSITIVE, LEGACY_RULE, SENSITIVE_FILE, write_sensitive
+    from .rules_file import load_policy, remove_rule
+    if (rules / SENSITIVE_FILE).exists():
+        return []
+    old = next((r for r in load_policy(rules).rules if r.id == LEGACY_RULE), None)
+    if old is None:
+        write_sensitive(rules, DEFAULT_SENSITIVE, {})
+        return [f"added {SENSITIVE_FILE}: bank and medical go to no app"]
+    if old.effect != "deny" or not old.categories or old.collection is not None:
+        return []  # the owner changed it by hand: leave it as it is
+    write_sensitive(rules, old.categories, {c: cats for c, cats in old.exceptions})
+    try:
+        remove_rule(rules, LEGACY_RULE)
+    except Exception:
+        (rules / SENSITIVE_FILE).unlink()  # couldn't take the old one out: keep it, and only it
+        return []
+    return [f"moved {LEGACY_RULE} to {SENSITIVE_FILE}"]
 
 
 def upgrade_folder(folder: str | Path) -> list[str]:
@@ -130,6 +153,7 @@ def upgrade_folder(folder: str | Path) -> list[str]:
 
     rules = dest / "rules"
     if rules.is_dir():
+        done += _sensitive_file(rules)
         have = {r.id for r in load_policy(rules).rules}
         missing = [i for i in APP_PROTECTIONS if i not in have]
         if missing:

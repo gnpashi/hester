@@ -1,5 +1,5 @@
-"""Letting one app have bank or medical data: an exception written into the
-deny rule itself, for that app and that category only. Off by default."""
+"""Sensitive categories (bank and medical to start): held back from every app,
+except an app the owner lets have one, written into the deny rule itself."""
 
 import shutil
 from pathlib import Path
@@ -7,10 +7,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from agent.app_rules import SENSITIVE_RULE, permissions, sensitive, set_sensitive
+from agent.app_rules import (SENSITIVE_RULE, mark_sensitive, permissions, sensitive, sensitive_categories,
+                             set_sensitive)
 from agent.labels import Label, Origin
 from agent.router import Action, RuleError, decide, parse_policy, parse_rule, rule_to_dict
 from agent.rules_file import load_policy
+from agent.setup import upgrade_folder
 from tests.test_web import BANK, NOW, SHOP, home, set_up  # noqa: F401  (home is a fixture)
 
 MEDICAL = Origin("email:<m1@clinic.example>", "lab@clinic.example", True, frozenset({"medical"}))
@@ -75,35 +77,66 @@ def test_an_exception_survives_writing_and_reading():
     assert parse_rule(rule_to_dict(rule)) == rule
 
 
-def test_turning_it_on_and_off_keeps_the_rule_file_as_it_was(tmp_path):
+def test_the_owner_marks_categories_sensitive_and_lets_one_app_have_them(tmp_path):
     rules = tmp_path / "rules"
     shutil.copytree(STARTER, rules)
-    before = (rules / "protect.yaml").read_bytes()
-    assert sensitive(rules) == {}
+    assert sensitive_categories(rules) == ["bank", "medical"] and sensitive(rules) == {}
     set_sensitive(rules, "hermes", ["bank"])
-    set_sensitive(rules, "claude", ["bank", "medical", "shopping"])  # only bank and medical count
+    set_sensitive(rules, "claude", ["bank", "medical", "shopping"])  # shopping isn't sensitive: dropped
     assert sensitive(rules) == {"claude": ["bank", "medical"], "hermes": ["bank"]}
-    text = (rules / "protect.yaml").read_text(encoding="utf-8")
-    assert "# Apps connected over MCP" in text and "# Mail from a sender you haven't put" in text
+    mark_sensitive(rules, "lawyer", True)
+    mark_sensitive(rules, "medical", False)  # nobody keeps a grant for what isn't sensitive any more
+    assert sensitive_categories(rules) == ["bank", "lawyer"]
+    assert sensitive(rules) == {"claude": ["bank"], "hermes": ["bank"]}
     ids = [r.id for r in load_policy(rules).rules]
     assert ids.count(SENSITIVE_RULE) == 1 and "unsorted-mail-not-to-apps" in ids
-    set_sensitive(rules, "hermes", [])
-    set_sensitive(rules, "claude", [])
+
+
+def test_nothing_sensitive_is_an_empty_file_not_a_missing_one(tmp_path):
+    rules = tmp_path / "rules"
+    shutil.copytree(STARTER, rules)
+    mark_sensitive(rules, "bank", False)
+    mark_sensitive(rules, "medical", False)
+    assert sensitive_categories(rules) == [] and (rules / "sensitive.yaml").is_file()
+    set_sensitive(rules, "hermes", ["bank"])  # nothing to let through: does nothing
     assert sensitive(rules) == {}
-    after = (rules / "protect.yaml").read_bytes()
-    assert parse_policy(yaml.safe_load(after)) == parse_policy(yaml.safe_load(before))
+    assert upgrade_folder(tmp_path) == []  # and an update doesn't bring bank back
+    assert sensitive_categories(rules) == []
 
 
-def test_without_the_rule_there_is_nothing_to_turn_on(tmp_path):
+def test_an_old_folder_keeps_the_apps_it_let_through(tmp_path):
     rules = tmp_path / "rules"
     rules.mkdir()
-    (rules / "a.yaml").write_text("rules: []\n", encoding="utf-8")
-    assert sensitive(rules) is None
-    set_sensitive(rules, "hermes", ["bank"])  # does nothing, raises nothing
-    assert sensitive(rules) is None
+    (rules / "mine.yaml").write_text(
+        "rules:\n"
+        "  # my comment\n"
+        "  - id: bank-and-medical-not-to-apps\n"
+        "    deny: {action: share, categories: [bank, medical]}\n"
+        "    except: [{client: hermes, categories: [bank]}]\n"
+        "  - id: keep-me\n"
+        "    deny: {action: share, categories: [travel]}\n", encoding="utf-8")
+    upgrade_folder(tmp_path)
+    assert sensitive_categories(rules) == ["bank", "medical"] and sensitive(rules) == {"hermes": ["bank"]}
+    ids = [r.id for r in load_policy(rules).rules]
+    assert "bank-and-medical-not-to-apps" not in ids and "keep-me" in ids
 
 
-def test_the_app_page_turns_bank_on_for_one_app(home):  # noqa: F811
+def test_the_categories_page_marks_a_category_sensitive(home):  # noqa: F811
+    b = set_up(home)
+    _, body, _ = b.get("/categories")
+    assert body.count('value="not-sensitive"') == 2  # bank and medical, from the start
+    b.post("/categories", {"do": "add", "name": "lawyer"})
+    b.post("/categories", {"do": "sensitive", "category": "lawyer"})
+    assert "lawyer" in sensitive_categories(home.rules_dir())
+    _, body, _ = b.get("/categories")
+    assert body.count('value="not-sensitive"') == 3
+    b.post("/categories", {"do": "remove", "category": "lawyer"})
+    assert "lawyer" not in sensitive_categories(home.rules_dir())
+    b.post("/categories", {"do": "not-sensitive", "category": "bank"})
+    assert sensitive_categories(home.rules_dir()) == ["medical"]
+
+
+def test_the_app_page_lets_one_app_have_bank(home):  # noqa: F811
     b = set_up(home)
     b.post("/apps", {"name": "hermes"})
     b.post("/apps", {"name": "claude"})
@@ -114,9 +147,9 @@ def test_the_app_page_turns_bank_on_for_one_app(home):  # noqa: F811
     r.close()
 
     _, body, _ = b.get("/apps/hermes")
-    assert "Bank and medical" in body and "If hermes is ever" in body
-    assert 'name="s_bank" value="1" >' in body or 'name="s_bank" value="1" ' in body
-    assert 'name="s_bank" value="1" checked' not in body  # off by default
+    assert "Sensitive</h2>" in body and "If hermes is ever tricked" in body
+    assert 'name="s_bank" value="1" >' in body  # off by default
+    assert 'name="m_bank"' not in body  # sensitive ones are only in their own row
 
     for app in ("hermes", "claude"):
         b.post(f"/apps/{app}", {"c_receipts": "read", "mail": "some", "m_shopping": "1",
@@ -131,7 +164,7 @@ def test_the_app_page_turns_bank_on_for_one_app(home):  # noqa: F811
     assert [i["vendor"] for i in got["items"]] == ["Shop"] and got["withheld"] == 2
 
     _, body, _ = b.get("/apps/hermes")
-    assert 'name="s_bank" value="1" checked' in body and "not medical" in body and "not bank" not in body
+    assert 'name="s_bank" value="1" checked' in body
     _, body, _ = b.get("/")
     assert "bank · allowed" in body
 

@@ -1,0 +1,9 @@
+# Sensitive categories: they go to no app, except to an app listed under
+# `except` for that category. Written by Hester's website: change it there.
+rules:
+- id: sensitive-not-to-apps
+  deny:
+    action: share
+    categories:
+    - bank
+    - medical

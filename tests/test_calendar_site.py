@@ -98,4 +98,4 @@ def test_the_app_page_says_when_the_calendar_is_not_connected(home):  # noqa: F8
     b = set_up(home)
     b.post("/apps", {"name": "hermes"})
     _, body, _ = b.get("/apps/hermes")
-    assert "The calendar is not connected yet" in body and "Nothing is sent" in body
+    assert "Not connected. " in body and "Nothing is sent" in body

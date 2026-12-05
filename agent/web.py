@@ -253,7 +253,7 @@ h2{font:600 19px/1.3 "Space Grotesk",ui-rounded,system-ui,sans-serif;margin:32px
 .tile{display:flex;flex-direction:column;gap:2px;padding:15px 18px;border-radius:14px;border:1px solid var(--line);
  background:var(--card);color:var(--fg);text-decoration:none}
 .tile:hover{border-color:var(--accent)}.tile small{color:var(--muted);font-size:13px}.tile b{font-weight:600}
-.muted{color:var(--muted)}.warn{color:var(--warn)}.ok{color:var(--ok)}
+.docs{margin-top:40px;font-size:13px}.docs a{color:var(--muted)}.muted{color:var(--muted)}.warn{color:var(--warn)}.ok{color:var(--ok)}
 .steps{counter-reset:step}.step{display:flex;gap:14px;align-items:flex-start;padding:15px 20px}
 .step+.step{border-top:1px solid var(--soft)}
 .dot{flex:none;width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;
@@ -348,6 +348,9 @@ def e(x: Any) -> str:
     return html.escape("" if x is None else str(x), quote=True).replace("{", "&#123;").replace("}", "&#125;")
 
 
+DOCS = "https://github.com/gnpashi/hester-mcp#readme"  # the explanations live there, not on every page
+
+
 def page(title: str, body: str, *, nav: bool = True) -> str:
     head = (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -361,7 +364,9 @@ def page(title: str, body: str, *, nav: bool = True) -> str:
     return (head + f'<div class="shell"><aside class="side"><a class="brand" href="/">{LOGO}<span>Hester</span></a>'
             f'<nav class="nav" aria-label="Hester">{links}</nav>'
             '<form class="side-foot" method="post" action="/logout">{csrf}<button class="plain">Sign out</button></form>'
-            f'</aside><main class="main"><div class="content">{body}</div></main></div></body></html>')
+            f'</aside><main class="main"><div class="content">{body}'
+            f'<p class="docs"><a href="{DOCS}" target="_blank" rel="noreferrer">How Hester works</a></p>'
+            '</div></main></div></body></html>')
 
 
 # ------------------------------------------------------------------ the site
@@ -500,8 +505,7 @@ class Site:
         if token is None:
             return 200, page("Sign in", """<h1>This link doesn't work</h1><div class="card">
                 <p>It was already used, or it is older than 15 minutes. On the server, get a new one:</p>
-                <pre>./hester link</pre><p class="muted">If you never opened it, someone else did: get a new
-                link, sign in, and press "Sign out everywhere" on the home page.</p></div>""", nav=False), {}
+                <pre>./hester link</pre></div>""", nav=False), {}
         return self._signed_in(token)
 
     # ---------------------------------------------------------- password and passkeys
@@ -566,7 +570,7 @@ class Site:
                    'autocomplete="current-password" required>') if has else ""
         parts.append(f"""<h2>Password</h2><div class="card">
             <p class="muted">{'A password is set.' if has else 'No password yet: you sign in with a link from the server.'}
-            At least 12 characters. After 10 wrong tries, password sign-in waits 15 minutes.</p>
+            At least 12 characters.</p>
             <form method="post" action="/security/password">{{csrf}}{current}
             <label for="new">New password</label><input type="password" id="new" name="new" autocomplete="new-password" required minlength="12">
             <label for="again">Again</label><input type="password" id="again" name="again" autocomplete="new-password" required minlength="12">
@@ -594,11 +598,9 @@ class Site:
             add = (f'<p class="muted">Passkeys need the site on HTTPS. On the server: '
                    f'<code>./hester open cloudflare</code> or <code>./hester open https</code>.</p>')
         parts.append(f"""<h2>Passkeys</h2><div class="card"><p class="muted">Sign in with your fingerprint,
-            face or your device's PIN. Nothing to remember or to steal, and it doesn't work on a fake site.</p>
+            face or your device's PIN.</p>
             {rows}{add}</div>""")
-        parts.append("""<p class="muted">A link from the server (<code>./hester link</code>) always works too.
-            Lost your password or a device? On the server, <code>./hester reset-login</code> removes the
-            password, the passkeys and every session, and gives you a link.</p>""")
+        parts.append("""<p class="muted">Locked out? On the server: <code>./hester reset-login</code></p>""")
         return page("Signing in", "".join(parts))
 
     # ---------------------------------------------------------- routes
@@ -692,10 +694,9 @@ class Site:
                     return 303, "", {"Location": "/setup/ai" if not self._ai_set() else "/"}
         email_now = (cfg or {}).get("source", {}).get("user", "") if cfg else ""
         body = f"""<h1>Your mailbox</h1>
-            <p class="muted">Hester reads it for the apps you allow, as fields (sender, subject, date), never
-            handing over the text of an email. She needs an <b>app password</b>, not your real password:
-            for Gmail, turn on 2-step verification, then make one at
-            <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer">myaccount.google.com/apppasswords</a>.</p>
+            <p class="muted">Use an <b>app password</b>, not your real one. Gmail:
+            <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer">myaccount.google.com/apppasswords</a>
+            (needs 2-step verification).</p>
             {f'<p class="warn">{e(error)}</p>' if error else ''}
             <form method="post" action="/setup/mail" class="card">{{csrf}}
             <label for="email">Email address</label>
@@ -772,30 +773,20 @@ class Site:
         query = query or {}
         if "found" in query and on:
             n = (query["found"] or ["0"])[0]
-            msg = (f"Connected. {n} events in the next 30 days. Choose on each app's page whether it "
-                   "may read the calendar.") if n.isdigit() else ""
+            msg = f"Connected. {n} events in the next 30 days." if n.isdigit() else ""
         elif "removed" in query:
-            msg = "The calendar is disconnected, and its address is deleted."
+            msg = "Disconnected. The address is deleted."
         return 200, page("Calendar", self._calendar_page(on, error, msg)), {}
 
     def _calendar_page(self, on: bool, error: str, msg: str = "") -> str:
         return f"""<h1>Your calendar <span class="muted">(optional)</span></h1>
             {f'<p class="ok">{e(msg)}</p>' if msg else ''}
-            <p class="lead">Apps you allow can read your events through Hester. She only reads it:
-            nothing can change your calendar from here.</p>
+            <p class="lead">Read only.</p>
             {f'<p class="warn">{e(error)}</p>' if error else ''}
-            <div class="card"><b>Who sees what.</b> Your own events go to apps you allow, with their notes.
-            An invitation from someone else goes only if you put its organizer in a mail category, and never
-            with its text: anyone can send you an invitation, and its text could carry instructions.
-            Bank and medical don't go, unless you let one app have them on its page.</div>
             <h2>{'Connected' if on else 'Connect it'}</h2>
             <form method="post" action="/setup/calendar" class="card">{{csrf}}
-            <p class="muted" style="margin-top:0"><b>Google Calendar:</b> on a computer, open Google Calendar,
-            then Settings (the gear), then your calendar under "Settings for my calendars", then
-            <b>Integrate calendar</b>. Copy the <b>Secret address in iCal format</b>.
-            Outlook, iCloud and Fastmail have one too (an address ending in .ics).</p>
-            <p class="muted">Keep it private: anyone with it can read the calendar. Hester keeps it with
-            your other secrets on the server.</p>
+            <p class="muted" style="margin-top:0">Google Calendar: Settings, your calendar, <b>Integrate
+            calendar</b>, <b>Secret address in iCal format</b>. Other calendars: their .ics address.</p>
             <label for="url">{'A new address' if on else 'The secret address'}</label>
             <input type="password" id="url" name="url" autocomplete="off" placeholder="https://calendar.google.com/calendar/ical/...">
             <p><button>Check and save</button></p></form>
@@ -836,9 +827,7 @@ class Site:
                     one.save_settings(s)
                     return 303, "", {"Location": "/"}
         body = f"""<h1>An AI key <span class="muted">(optional)</span></h1>
-            <p class="muted">Only for <code>mail_read</code>: an app asks one email a question, and a separate
-            model with no tools reads the email and answers. Everything else works without it.
-            A cheap model is enough.</p>
+            <p class="muted">Only for <code>mail_read</code>. Everything else works without it.</p>
             {f'<p class="warn">{e(error)}</p>' if error else ''}
             <form method="post" action="/setup/ai" class="card">{{csrf}}
             <label for="provider">Provider</label>
@@ -864,15 +853,12 @@ class Site:
             pass
         first = next(iter(apps), None)
         return [
-            (True, "Connect your mailbox", "Hester reads it only when an app you allowed asks.", "/setup/mail", "Change"),
+            (True, "Connect your mailbox", "", "/setup/mail", "Change"),
             (acc.has_password() or bool(acc.passkeys()), "Set a password",
-             "So you can sign in without a link from the server. With HTTPS, add a passkey too.",
-             "/security", "Set it"),
-            (bool(used), "Connect your first app",
-             "Hermes, Claude or any app that speaks MCP. It gets its own key and sees nothing until you allow it.",
+             "So you don't need a link from the server.", "/security", "Set it"),
+            (bool(used), "Connect your first app", "Hermes, Claude or any MCP app.",
              f"/apps/{first}" if first and not used else "#add", "Connect"),
-            (sorted_any, "Sort your senders",
-             "Mail goes to apps only from senders you put in a category. Bank and medical are held back.",
+            (sorted_any, "Sort your senders", "Apps get mail only from senders you sorted.",
              "/categories", "Sort"),
         ]
 
@@ -925,16 +911,14 @@ class Site:
             n_done = sum(done for done, *_ in steps)
             rows = "".join(
                 f"""<div class="step{' done' if done else ''}"><div class="dot">{ICONS['check'] if done else i}</div>
-                <div class="step-b"><div class="step-t">{e(title)}</div><p>{e(text)}</p></div>
+                <div class="step-b"><div class="step-t">{e(title)}</div>{f'<p>{e(text)}</p>' if text else ''}</div>
                 {'' if done else f'<a class="btn go" href="{e(link)}">{e(button)}</a>'}</div>"""
                 for i, (done, title, text, link, button) in enumerate(steps, 1))
-            parts.append(f"""<h1>Welcome to Hester</h1><p class="lead">Your data stays here. Apps get only what you
-                allow, and you decide on this site, not in the app.</p>
+            parts.append(f"""<h1>Welcome to Hester</h1><p class="lead">Apps get only what you allow here.</p>
                 <div class="card list steps">{rows}<div class="item foot"><span class="muted">{n_done} of
                 {len(steps)} done</span><div class="bar" style="flex:1 1 160px;margin:0"><i style="width:{100 * n_done // len(steps)}%"></i></div></div></div>""")
         else:
-            parts.append("""<h1>Your data, your rules</h1><p class="lead">Apps reach your data only through Hester,
-                and get only what you allow here.</p>""")
+            parts.append("""<h1>Your data, your rules</h1>""")
 
         # what needs you
         reqs = [r for r in h.access.requests() if r["client"] in apps]
@@ -949,8 +933,7 @@ class Site:
             for r in reqs)
         if unsorted:
             need += f"""<div class="item"><div><div><b>{unsorted} sender{'s' if unsorted != 1 else ''}</b> wrote in
-                the last 30 days and {'aren&#39;t' if unsorted != 1 else 'isn&#39;t'} sorted</div>
-                <div class="muted" style="font-size:13px">Their mail goes to no app until you put them in a category.</div></div>
+                the last 30 days and {'aren&#39;t' if unsorted != 1 else 'isn&#39;t'} sorted</div></div>
                 <a class="btn plain" href="/categories">Sort them</a></div>"""
         count = len(reqs) + (1 if unsorted else 0)
         if need:
@@ -980,9 +963,6 @@ class Site:
             <label for="newapp" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">App name</label>
             <input type="text" id="newapp" name="name" placeholder="A name for the app, e.g. hermes" style="flex:1 1 220px;width:auto" required>
             <button>Connect an app</button></form></div>""")
-        parts.append(f"""<div class="vault">{ICONS['shield']}<div><b>Always held back</b><p>Bank and medical mail
-            goes to no app unless you turn it on for that one app, and mail from a sender you haven't put in a
-            category goes to none. Apps never see the text of an email.</p></div></div>""")
         return page("Home", "".join(parts))
 
     def _unsorted_count(self) -> int:
@@ -1001,18 +981,18 @@ class Site:
             <a class="tile" href="/setup/mail"><small>Mailbox</small><b>{e(src.get('user'))}</b></a>
             <a class="tile" href="/setup/calendar"><small>Calendar</small><b>{e(cal)}</b></a>
             <a class="tile" href="/setup/ai"><small>AI key</small><b>{e(ai)}</b></a>
-            <a class="tile" href="/categories"><small>Mail categories</small><b>Who counts as bank, work, shopping</b></a>
+            <a class="tile" href="/categories"><small>Mail categories</small><b>Who is bank, work, shopping</b></a>
             <a class="tile" href="/security"><small>Signing in</small><b>{e(self._sign_in_summary())}</b></a>
             </div>
             <h2>The address for apps</h2><div class="card"><code>{e(_mcp_url(self.base()))}</code>
-            <p class="muted" style="margin:8px 0 0">Each app also needs its own key, made when you connect it on the home page.</p></div>
-            <h2>Sign out</h2><div class="card"><p class="muted" style="margin-top:0">Ends every session, on every
-            device. Apps keep working: they use their own keys.</p>
+            <p class="muted" style="margin:8px 0 0">Each app also needs its own key.</p></div>
+            <h2>Sign out</h2><div class="card"><p class="muted" style="margin-top:0">On every device. Apps keep working.</p>
             <form method="post" action="/logout-all">{{csrf}}<button class="danger">Sign out everywhere</button></form></div>""")
 
     # ---------------------------------------------------------- mail categories
 
     def _categories(self, method, form, query):
+        from .app_rules import mark_sensitive, sensitive_categories
         from .categories import (PROTECTED, add_category, put, read_raw, remove_category, take_out,
                                  write_raw)
         h = self.home
@@ -1037,13 +1017,18 @@ class Site:
                     add_category(data, form.get("name", ""))
                 elif do == "remove":
                     remove_category(data, form.get("category", ""))
+                    mark_sensitive(h.rules_dir(), form.get("category", ""), False)
+                elif do in ("sensitive", "not-sensitive") and form.get("category") in data:
+                    mark_sensitive(h.rules_dir(), form["category"], do == "sensitive")
+                    return 303, "", {"Location": "/categories"}
                 else:
                     raise ValueError("unknown action")
                 write_raw(path, data)
                 return 303, "", {"Location": "/categories"}
             except ValueError as err:
                 msg = str(err)
-        names = sorted(data, key=lambda c: (c not in PROTECTED, c))
+        locked = set(sensitive_categories(h.rules_dir()))
+        names = sorted(data, key=lambda c: (c not in locked, c))
         options = "".join(f'<option value="{e(c)}">{e(c)}</option>' for c in names)
         parts = ["<h1>Mail categories</h1>"]
         done = (query.get("done") or [""])[0]
@@ -1051,9 +1036,6 @@ class Site:
             parts.append(f'<p class="ok">{e(done)}.</p>')
         if msg:
             parts.append(f'<p class="warn">{e(msg)}</p>')
-        parts.append("""<p class="muted">Who sent a message decides its category, never what the message says.
-            Apps get mail only from categories you allowed them, never from a sender in no category, and
-            bank or medical only if you turned it on for that one app (on the app's page).</p>""")
 
         # senders waiting to be sorted
         try:
@@ -1081,8 +1063,8 @@ class Site:
         checked = h.senders_checked()
         when = (f'<p class="muted" style="font-size:13px;margin:0">Checked at {e(checked.strftime("%H:%M"))} · '
                 f'<a href="/categories?fresh=1">Check again</a></p>') if checked and not err else ""
-        parts.append(f"""<h2>Senders to sort</h2>{when}<div class="card"><p class="muted">From the last 30 days, in no
-            category yet. Their mail goes to no app until you put them somewhere.</p>{waiting}</div>""")
+        parts.append(f"""<h2>Senders to sort <span class="muted" style="font-weight:400;font-size:14px">last 30 days</span></h2>
+            {when}<div class="card">{waiting}</div>""")
 
         # the categories themselves
         blocks = []
@@ -1094,13 +1076,18 @@ class Site:
                 <input type="hidden" name="value" value="{e(v)}"><code>{e(v)}</code>
                 <button class="plain" title="Take it out" aria-label="Take {e(v)} out of {e(c)}">×</button></form> """
                 for v, _ in entries) or '<span class="muted">nobody yet</span>'
-            note = ' <span class="muted" style="font-weight:400">· held back from apps</span>' if c in PROTECTED else ""
+            on = c in locked
+            note = ' <span class="muted" style="font-weight:400">· sensitive</span>' if on else ""
+            switch = f"""<form class="inline" method="post" action="/categories">{{csrf}}
+                <input type="hidden" name="do" value="{'not-sensitive' if on else 'sensitive'}">
+                <input type="hidden" name="category" value="{e(c)}">
+                <button class="plain">{'Not sensitive' if on else 'Mark sensitive'}</button></form>"""
             remove = "" if c in PROTECTED else f"""<form class="inline" method="post" action="/categories">{{csrf}}
                 <input type="hidden" name="do" value="remove"><input type="hidden" name="category" value="{e(c)}">
-                <button class="plain">Remove the category</button></form>"""
-            lock = ICONS["lock"].replace("<svg ", '<svg width="16" height="16" style="vertical-align:-2px" ') + " " if c in PROTECTED else ""
-            blocks.append(f"""<div class="cat{' locked' if c in PROTECTED else ''}">
-                <div class="row"><b>{lock}{e(c)}{note}</b>{remove}</div><div>{items}</div>
+                <button class="plain">Remove</button></form>"""
+            lock = ICONS["lock"].replace("<svg ", '<svg width="16" height="16" style="vertical-align:-2px" ') + " " if on else ""
+            blocks.append(f"""<div class="cat{' locked' if on else ''}">
+                <div class="row"><b>{lock}{e(c)}{note}</b><span>{switch}{remove}</span></div><div>{items}</div>
                 <form method="post" action="/categories" class="row" style="margin-top:6px;justify-content:flex-start;gap:8px">{{csrf}}
                 <input type="hidden" name="do" value="put"><input type="hidden" name="category" value="{e(c)}">
                 <input type="text" name="value" placeholder="a domain (bank.co.il) or an address" style="flex:1;min-width:200px">
@@ -1110,8 +1097,6 @@ class Site:
             <input type="hidden" name="do" value="add">
             <input type="text" name="name" placeholder="a new category, e.g. school" style="flex:1" required>
             <button>Add a category</button></form>""")
-        parts.append("""<p class="muted">A domain covers its subdomains too (bank.co.il covers mail.bank.co.il).
-            Shared providers like gmail.com go by exact address. Apps can't change any of this.</p>""")
         return 200, page("Mail categories", "".join(parts)), {}
 
     def _sign_in_summary(self) -> str:
@@ -1131,8 +1116,7 @@ class Site:
         message = (f"Add an MCP server named hester.\nURL: {url}\nTransport: HTTP (streamable)\n"
                    f"Header: Authorization: Bearer {token}")
         return 200, page(name, f"""<h1>Connect {e(name)}</h1>
-            <p class="lead">{e(name)} gets its own key. It's shown only now: copy it into {e(name)} before you leave
-            this page. If you lose it, remove the app and connect it again.</p>
+            <p class="lead">The key is shown only now: copy it before you leave this page.</p>
             <h2>The easy way: tell {e(name)}</h2><div class="card">
             <p class="muted" style="margin-top:0">If {e(name)} can change its own settings (Hermes can), paste this to it:</p>
             {_copy_block("msg", message)}</div>
@@ -1142,14 +1126,11 @@ class Site:
             <label>Claude Code</label>{_copy_block("cc", f'claude mcp add --transport http --scope user hester {url} --header "Authorization: Bearer {token}"')}
             <label>An MCP config file</label>{_copy_block("json", _snippet(token, host))}</div>
             <div class="card" style="background:var(--accent-soft);border-color:var(--accent-soft)">
-            <b>{e(name)} sees nothing yet.</b> When it asks for your contacts, notes or other records, the request
-            shows on the home page with an Allow button. Mail is different: it gets mail only from senders you've
-            put in a category, and only the categories you pick for it. Choose now:
-            <a href="/apps/{e(name)}">what {e(name)} may see</a>.</div>
+            <b>{e(name)} sees nothing yet.</b> <a href="/apps/{e(name)}">Choose what it may see</a>.</div>
             {COPY_JS}"""), {}
 
     def _app(self, name, method, form, query):
-        from .app_rules import SENSITIVE, empty, permissions, sensitive, set_permissions, set_sensitive
+        from .app_rules import empty, permissions, sensitive, sensitive_categories, set_permissions, set_sensitive
         h = self.home
         recs = h.records()
         try:
@@ -1159,10 +1140,11 @@ class Site:
         if method == "POST":
             cols = [c.name for c in collections if form.get(f"c_{c.name}") in ("read", "write")]
             write = [c.name for c in collections if form.get(f"c_{c.name}") == "write"]
-            opted = [c for c in SENSITIVE if form.get(f"s_{c}") == "1"] if sensitive(h.rules_dir()) is not None else []
+            locked = sensitive_categories(h.rules_dir())
+            opted = [c for c in locked if form.get(f"s_{c}") == "1"]
             mail_mode = form.get("mail", "none")
             mail = None if mail_mode == "none" else [] if mail_mode == "all" else [
-                c for c in h.categories() if c not in SENSITIVE and form.get(f"m_{c}")] + opted
+                c for c in h.categories() if c not in locked and form.get(f"m_{c}")] + opted
             if mail_mode == "some" and not mail:
                 mail = None
             calendar, drafts = form.get("calendar") == "yes", form.get("drafts") == "1"
@@ -1189,58 +1171,43 @@ class Site:
             <div class="seg">{choice(c)}</div></fieldset>"""
             for c in collections)
         mode = "none" if p["mail"] is None else "all" if p["mail"] == [] else "some"
-        exempt = sensitive(h.rules_dir())  # None: no bank-and-medical rule
-        mine = (exempt or {}).get(name, [])
-        held = [c for c in SENSITIVE if exempt is not None and c not in mine]
-        not_held = "".join(f", not {c}" for c in held)
+        locked = sensitive_categories(h.rules_dir())
+        mine = sensitive(h.rules_dir()).get(name, [])
         cats = "".join(
             f"""<label class="check"><input type="checkbox" name="m_{e(c)}" value="1"
             {'checked' if p['mail'] and c in p['mail'] else ''}> {e(c)}</label>"""
-            for c in h.categories() if c not in SENSITIVE)
+            for c in h.categories() if c not in locked)
         radios = "".join(
             f"""<label class="check"><input type="radio" name="mail" value="{v}" {'checked' if mode == v else ''}> {t}</label>"""
-            for v, t in (("none", "No mail"), ("all", f"All sorted mail (not unsorted senders{not_held})"),
+            for v, t in (("none", "No mail"), ("all", "All sorted mail"),
                          ("some", "Only these kinds:")))
-        sens_html = ""
-        if exempt is not None:
-            boxes_s = "".join(
-                f"""<label class="check"><input type="checkbox" name="s_{c}" value="1" {'checked' if c in mine else ''}>
-                <span><b>Let {e(name)} have {c} data.</b> {e(text)}</span></label>"""
-                for c, text in (("bank", "Mail from senders in your bank category, and anything saved from it."),
-                                ("medical", "Mail from senders in your medical category, and anything saved from it.")))
-            sens_html = f"""<h2>Bank and medical</h2>
-            <div class="card" style="border-color:var(--warn)"><b class="warn">Held back from every app unless you
-            turn it on here.</b> If {e(name)} is ever
-            tricked, for example by an email or a web page it reads somewhere else, what it has can leak.
-            Bank and medical are what does the most harm. Turn one on only for an app you trust, and only if
-            you need it. It counts for {e(name)} alone, and only together with what it may see above
-            (mail, records, calendar).</div>{boxes_s}"""
+        lock = ICONS["lock"].replace("<svg ", '<svg width="15" height="15" style="vertical-align:-2px" ')
+        sens_html = "" if not locked else f"""<h2>{lock} Sensitive</h2>
+            <p class="warn" style="margin-top:0">If {e(name)} is ever tricked, what you tick here can leak.</p>
+            """ + "".join(
+            f"""<label class="check"><input type="checkbox" name="s_{e(c)}" value="1" {'checked' if c in mine else ''}>
+            {e(c)}</label>""" for c in locked)
         cal_on = bool((h.cfg() or {}).get("calendar"))
         cal_html = "".join(
             f"""<label class="check"><input type="radio" name="calendar" value="{v}"
             {'checked' if p['calendar'] == (v == 'yes') else ''}> {t}</label>"""
             for v, t in (("no", "No calendar"),
-                         ("yes", "Your events, and invitations from people you've put in a category "
-                                 f"(their time and place, never their text{not_held})")))
+                         ("yes", "Your events, and invitations from sorted senders")))
         if not cal_on:
-            cal_html += ('<p class="muted" style="font-size:13px">The calendar is not connected yet: '
-                         '<a href="/setup/calendar">connect it</a>.</p>')
+            cal_html += ('<p class="muted" style="font-size:13px">Not connected. '
+                         '<a href="/setup/calendar">Connect it</a></p>')
         asked = [r for r in h.access.requests(name)]
         asked_html = "".join(f"<li>{e(_what(r['collection']))} ({e(r['n'])})</li>" for r in asked)
         body = f"""<h1>{e(name)}</h1>
-            {'<p class="ok">Saved. It counts from the next call.</p>' if 'saved' in query else ''}
+            {'<p class="ok">Saved.</p>' if 'saved' in query else ''}
             {f'<div class="card"><b>It asked for, and didn&#39;t get:</b><ul>{asked_html}</ul></div>' if asked else ''}
             <form method="post" action="/apps/{e(name)}" class="card">{{csrf}}
-            <h2 style="margin-top:0">What {e(name)} may see and change</h2>
-            <p class="muted">"Read and write": it may also save new records there, and change or delete
-            the ones it can see. What it writes is marked as written by {e(name)}.</p>{boxes}
-            <h2>Mail</h2><p class="muted">As fields only: sender, verified or not, subject, date. Never the text.</p>
+            <h2 style="margin-top:0">Records</h2>{boxes}
+            <h2>Mail</h2><p class="muted">Sender, subject and date. Never the text.</p>
             {radios}<div style="margin-left:24px">{cats}</div>
             <h2>Drafts</h2>
             <label class="check"><input type="checkbox" name="drafts" value="1" {'checked' if p['drafts'] else ''}>
-            <span><b>Save drafts in your mailbox.</b> {e(name)} may write an email or a reply and leave it in
-            your Drafts folder. <b>Nothing is sent:</b> you read it in your mail app and send it yourself, or
-            delete it. Check who it's going to before you send.</span></label>
+            <span><b>Save drafts in your mailbox.</b> Nothing is sent.</span></label>
             <h2>Calendar</h2>{cal_html}
             {sens_html}
             <p><button>Save</button></p></form>

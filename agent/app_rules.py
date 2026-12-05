@@ -7,13 +7,12 @@ one for the calendar ("app-hermes-calendar") and one for saving drafts in
 the mailbox ("app-hermes-drafts": it never sends; the owner does).
 Writing always comes with reading: an app changes only what it can see. They are plain
 router rules, so every deny rule in the other files still wins over them
-(bank and medical go to no app).
+(sensitive categories go to no app).
 
-The one exception the owner can make on the website: let one app have bank
-or medical data. That is written into the deny rule itself (its `except`
-list, see router.py), never as an allow rule, so it names the app and the
-category and nothing wider. It is the only change the site makes outside
-this file.
+Sensitive categories are a deny rule of their own in sensitive.yaml, also
+written by the site. Letting one app have one of them is written into that
+deny rule (its `except` list, see router.py), never as an allow rule, so it
+names the app and the category and nothing wider.
 """
 
 from __future__ import annotations
@@ -24,9 +23,6 @@ import yaml
 
 from .mcp import CALENDAR, DRAFTS, MAIL
 from .router import parse_rule, rule_to_dict
-
-SENSITIVE_RULE = "bank-and-medical-not-to-apps"
-SENSITIVE = ("bank", "medical")
 
 APPS_FILE = "apps.yaml"
 HEADER = ("# What each app connected over MCP may see. Written by Hester's website:\n"
@@ -146,32 +142,75 @@ def allow_one(rules_dir, client: str, collection: str, created: str) -> None:
     set_permissions(rules_dir, client, cols, mail, created, write, cal, drafts)
 
 
-def sensitive(rules_dir) -> dict[str, list[str]] | None:
-    """client -> the sensitive categories the owner let it have. None: there
-    is no bank-and-medical rule (the owner removed it), so nothing to allow."""
-    from .rules_file import load_policy
-    rule = next((r for r in load_policy(rules_dir).rules if r.id == SENSITIVE_RULE), None)
-    if rule is None or rule.effect != "deny":
+# ------------------------------------------------------------------ sensitive categories
+#
+# One deny rule in its own file, written only by the website: data in these
+# categories goes to no app, except to an app named in the rule's own
+# `except` list for that category. Bank and medical start sensitive.
+
+SENSITIVE_FILE = "sensitive.yaml"
+SENSITIVE_RULE = "sensitive-not-to-apps"
+LEGACY_RULE = "bank-and-medical-not-to-apps"  # what older folders had in their own files
+DEFAULT_SENSITIVE = ("bank", "medical")
+SENSITIVE_HEADER = ("# Sensitive categories: they go to no app, except to an app listed under\n"
+                    "# `except` for that category. Written by Hester's website: change it there.\n")
+
+
+def _sensitive_rule(rules_dir):
+    p = Path(rules_dir) / SENSITIVE_FILE
+    if not p.is_file():
         return None
-    return {c: sorted(cats) for c, cats in rule.exceptions}
+    for raw in (yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get("rules") or []:
+        rule = parse_rule(raw)
+        if rule.id == SENSITIVE_RULE:
+            return rule
+    return None
+
+
+def sensitive_categories(rules_dir) -> list[str]:
+    rule = _sensitive_rule(rules_dir)
+    return sorted(rule.categories or ()) if rule else []
+
+
+def sensitive(rules_dir) -> dict[str, list[str]]:
+    """client -> the sensitive categories the owner let it have."""
+    rule = _sensitive_rule(rules_dir)
+    return {c: sorted(cats) for c, cats in rule.exceptions} if rule else {}
+
+
+def write_sensitive(rules_dir, categories, grants: dict) -> None:
+    """Write the whole file: these categories are sensitive, and grants[client]
+    are the ones that app may have (anything not sensitive is dropped)."""
+    cats = sorted({c.strip().lower() for c in categories})
+    rules = []
+    if cats:
+        raw = {"id": SENSITIVE_RULE, "deny": {"action": "share", "categories": cats}}
+        ex = [{"client": c, "categories": sorted(set(g) & set(cats))} for c, g in sorted(grants.items())
+              if set(g) & set(cats)]
+        if ex:
+            raw["except"] = ex
+        parse_rule(raw)  # never write a rule the router would refuse
+        rules.append(raw)
+    p = Path(rules_dir) / SENSITIVE_FILE
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(SENSITIVE_HEADER + yaml.safe_dump({"rules": rules}, sort_keys=False, allow_unicode=True),
+                   encoding="utf-8")
+    tmp.replace(p)
 
 
 def set_sensitive(rules_dir, client: str, categories) -> None:
-    """Let `client` have these of bank and medical (empty: neither). Changes
-    only the bank-and-medical rule's own `except` list."""
-    from dataclasses import replace
+    """Let `client` have these sensitive categories (empty: none of them)."""
+    if _sensitive_rule(rules_dir) is None:
+        return  # nothing is sensitive: nothing to let through
+    grants = sensitive(rules_dir)
+    grants[client.strip().lower()] = list(categories)
+    write_sensitive(rules_dir, sensitive_categories(rules_dir), grants)
 
-    from .rules_file import load_policy, replace_rule
-    rule = next((r for r in load_policy(rules_dir).rules if r.id == SENSITIVE_RULE), None)
-    if rule is None:
-        return
-    client = client.strip().lower()
-    cats = frozenset(c for c in categories if c in SENSITIVE) & (rule.categories or frozenset())
-    keep = tuple((c, x) for c, x in rule.exceptions if c != client)
-    new = keep + (((client, cats),) if cats else ())
-    new = tuple(sorted(new, key=lambda x: x[0]))
-    if new != rule.exceptions:
-        replace_rule(rules_dir, replace(rule, exceptions=new))
+
+def mark_sensitive(rules_dir, category: str, on: bool) -> None:
+    cats = set(sensitive_categories(rules_dir))
+    cats = cats | {category} if on else cats - {category}
+    write_sensitive(rules_dir, cats, sensitive(rules_dir))
 
 
 def remove_app(rules_dir, client: str) -> None:

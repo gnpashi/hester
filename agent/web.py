@@ -33,6 +33,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 from .access import Access
 from .mcp import CALENDAR, DRAFTS, MAIL, Clients, Gate, ToolError, mcp_post
+from .rest import api_call, is_api
 
 COOKIE = "hester_session"
 MAX_FORM = 20_000
@@ -1124,7 +1125,8 @@ class Site:
             <label style="margin-top:0">Address</label>{_copy_block("url", url)}
             <label>Key (a header: <code>Authorization: Bearer &lt;key&gt;</code>)</label>{_copy_block("tok", token)}
             <label>Claude Code</label>{_copy_block("cc", f'claude mcp add --transport http --scope user hester {url} --header "Authorization: Bearer {token}"')}
-            <label>An MCP config file</label>{_copy_block("json", _snippet(token, host))}</div>
+            <label>An MCP config file</label>{_copy_block("json", _snippet(token, host))}
+            <label>Not an agent? The same key works on the plain API</label>{_copy_block("api", f'curl {url[:-len("/mcp")]}/api/collections -H "Authorization: Bearer {token}"')}</div>
             <div class="card" style="background:var(--accent-soft);border-color:var(--accent-soft)">
             <b>{e(name)} sees nothing yet.</b> <a href="/apps/{e(name)}">Choose what it may see</a>.</div>
             {COPY_JS}"""), {}
@@ -1458,12 +1460,31 @@ def make_server_handler(home: Home, allowed_origins: tuple[str, ...] = ()):
                                                self._https())
             self._send(status, body, extra)
 
+        def _api(self, method: str) -> None:
+            status, body, extra = api_call(home.gate, home.clients, method, self.path, self.headers, self.rfile)
+            self._send(status, json.dumps(body, ensure_ascii=False).encode(),
+                       {"Content-Type": "application/json; charset=utf-8", **extra})
+
         def do_GET(self):
             if self.path.split("?")[0] == "/mcp":
                 return self._send(405, "", {"Allow": "POST"})
+            if is_api(self.path):
+                return self._api("GET")
             self._site("GET")
 
+        def do_PATCH(self):
+            if is_api(self.path):
+                return self._api("PATCH")
+            self._send(405, "", {})
+
+        def do_DELETE(self):
+            if is_api(self.path):
+                return self._api("DELETE")
+            self._send(405, "", {})
+
         def do_POST(self):
+            if is_api(self.path):
+                return self._api("POST")
             if self.path.split("?")[0] == "/mcp":
                 status, body, extra = mcp_post(home.gate, home.clients, allowed_origins, self.headers, self.rfile)
                 import json

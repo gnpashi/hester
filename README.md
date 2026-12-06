@@ -104,9 +104,9 @@ Tailscale or her own HTTPS.
 
 With Cloudflare or HTTPS, anyone can reach the sign-in page. Signing in
 still needs a one-time link from the server (`./hester link`), and `/mcp`
-still needs an app's token. To add a second lock in front of everything,
+and `/api` still need an app's key. To add a second lock in front of everything,
 put a [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/)
-policy on the site's address, with a bypass for `/mcp` so your apps still get in.
+policy on the site's address, with a bypass for `/mcp` and `/api` so your apps still get in.
 
 `./hester open` with nothing after it shows how it's open now. To install
 straight into one of these, run the installer with
@@ -223,6 +223,42 @@ app), and anything someone else wrote is marked `untrusted`, so the app
 knows it's data, not instructions. What an app writes is marked as that
 app's, never as yours: another app reading it later is told who wrote it.
 Items it may not see are left out and counted in `withheld`.
+
+## A plain HTTP API
+
+For a program that isn't an agent (a script, n8n, Home Assistant, your own
+app), the same tools are plain web addresses under `/api`. It uses the same
+key as `/mcp`: add the program as an app on the website, and its page decides
+what it may see, exactly as for an agent. Every call is in Activity.
+
+```
+curl https://hester.yourdomain.com/api/records/contacts?text=dana \
+  -H "Authorization: Bearer pa_..."
+```
+
+| Address | Tool |
+|---|---|
+| `GET /api/collections` | `collections` |
+| `GET /api/records/<collection>?text=&since=&until=&limit=` | `find` |
+| `POST /api/records/<collection>` with the fields as JSON | `save` |
+| `GET /api/record/<id>` | `get` |
+| `PATCH /api/record/<id>` with the fields to change (`null` clears one) | `update` |
+| `DELETE /api/record/<id>` | `delete` |
+| `GET /api/mail?search=&days=&limit=` | `mail_search` |
+| `POST /api/mail/<id>/read` with `{"question": "..."}` | `mail_read` |
+| `GET /api/calendar?since=&until=&text=&limit=` | `calendar` |
+| `POST /api/drafts` with `{"to": [...], "subject", "body", "reply_to"}` | `mail_draft` |
+
+The answer is the same JSON the tool gives an agent, `withheld` included.
+Something the app may not have isn't an error: it's left out, or comes back
+as `{"done": false, "reason": ...}`, and waits for you on the home page.
+Errors are `{"error": "..."}` with 400 (a bad request), 401 (unknown key)
+or 429 (more than 60 calls a minute). Send JSON with
+`Content-Type: application/json`.
+
+A web page can't call it: any request from a browser (one that carries an
+`Origin`) is refused, so a key can't be used from a page's code. Keep the key
+on a server or in a script.
 
 ## On the server
 

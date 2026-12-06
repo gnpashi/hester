@@ -22,9 +22,9 @@ what each app may get, so a hijacked app gets nothing more than you allowed.
 ## The design
 
 ```
- app (Hermes, Claude...) ──► /mcp ──► router ──► your data: allow / hold back
-                               │        ▲
-                          its own token │ labels: where each item came from
+ app (Hermes, Claude...) ──► /mcp or /api ──► router ──► your data: allow / hold back
+                                      │        ▲
+                                 its own token │ labels: where each item came from
 ```
 
 1. **Everything carries a label.** Every email and record knows where it came
@@ -54,7 +54,7 @@ what each app may get, so a hijacked app gets nothing more than you allowed.
 | `mail_read` | An app asks one question about one email. A separate model with no tools reads that email and answers in a fixed schema. The answer carries the email's label, so the router decides whether the app may have it. Only with an AI key you added. |
 | What apps can't do | No tool sends mail, changes or deletes an email, changes the calendar, or changes rules or categories. The only thing an app can add to your mailbox is a draft, if you allowed it. |
 | The website | Reached the way you chose (`./hester open`): this server only, Tailscale, a Cloudflare Tunnel or HTTPS. Signing in needs a one-time link from the server, the password you set there (scrypt; 10 wrong tries stop password sign-in for 15 minutes) or a passkey (HTTPS only; bound to the site's address, so a look-alike site can't use it). `./hester reset-login` on the server removes the password and passkeys. A session cookie other sites can't use, a token on every form, and the cookie goes only over HTTPS when the site is public. |
-| `/mcp` | Needs an app's token even when the site is public. A browser `Origin` is refused, so a web page can't call it. |
+| `/mcp` and `/api` | Need an app's token even when the site is public, and go through the same router: `/api` is only another way to make the same tool calls. A browser `Origin` is refused, so a web page can't call either. |
 | The log | Every call is logged with what was given and held back, never the items themselves. |
 
 ## What Hester promises

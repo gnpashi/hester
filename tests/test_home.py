@@ -72,7 +72,7 @@ def test_connecting_an_app_shows_ready_text_to_copy(home):  # noqa: F811
     token = re.search(r"pa_[A-Za-z0-9_\-]+", body)[0]
     assert status == 200 and "Connect hermes" in body and home.clients.who(token) == "hermes"
     assert "Add an MCP server named hester." in body and f"Authorization: Bearer {token}" in body
-    assert "claude mcp add --transport http" in body and body.count('data-copy="cp-') == 5
+    assert "claude mcp add --transport http" in body and body.count('data-copy="cp-') == 6
     assert "hermes sees nothing yet" in body
 
 

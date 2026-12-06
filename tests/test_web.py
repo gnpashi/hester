@@ -32,6 +32,7 @@ def home(tmp_path, monkeypatch):
     h = Home(tmp_path / "data", checks=checks, now=lambda: clock["now"])
     h.clock = clock
     monkeypatch.setattr(h, "_mail_search", lambda **q: [])  # an empty mailbox, never the network
+    monkeypatch.setattr(h.gate, "mail_search", lambda **q: [])  # the gate kept the real one
     return h
 
 
